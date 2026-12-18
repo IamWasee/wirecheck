@@ -160,8 +160,13 @@ descriptions it flagged 9 claims: 3 real mismatches, 0 true claims called false,
 not have read as claims (since fixed). The pre-registered precision target was **not** met; details
 and draft labels in [bench/results/claims_heldout.md](bench/results/claims_heldout.md).
 
-`wirecheck explain WC105` prints the full explanation of any rule. `wirecheck contracts`
-shows everything mined from your repo, with the evidence (support and confidence).
+`wirecheck explain` and `wirecheck explain --list` show each rule's ID, name, default
+severity and whether it is enabled by default. A finding can have a lower severity
+when the evidence is weaker, and project settings can override the defaults.
+Use `wirecheck explain WC105` or
+`wirecheck explain unknown-member` for the full explanation of one rule.
+`wirecheck contracts` shows everything mined from your repo, with the evidence
+(support and confidence).
 
 ## Precision first
 

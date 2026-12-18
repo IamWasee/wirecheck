@@ -215,6 +215,16 @@ def cmd_explain(args: argparse.Namespace) -> int:
     from .report import rule_docs, rule_names
 
     names = rule_names()
+    if args.rule is None or args.list_rules:
+        from .config import DEFAULT_OFF, DEFAULT_SEVERITY
+
+        width = max(map(len, names.values()), default=4)
+        print(f"{'ID':5} {'Name':{width}}  Default severity  Enabled by default")
+        for rid, name in sorted(names.items()):
+            enabled = "no" if rid in DEFAULT_OFF else "yes"
+            print(f"{rid:5} {name:{width}}  {DEFAULT_SEVERITY[rid]:16}  {enabled}")
+        return EXIT_OK
+
     docs = rule_docs()
     key = args.rule.strip()
     rid = key.upper()
@@ -310,8 +320,9 @@ def build_parser() -> argparse.ArgumentParser:
     add_root(k)
     k.set_defaults(func=cmd_contracts)
 
-    e = sub.add_parser("explain", help="explain a rule, e.g. `wirecheck explain WC105`")
-    e.add_argument("rule")
+    e = sub.add_parser("explain", help="list rules or explain one, e.g. `wirecheck explain WC105`")
+    e.add_argument("rule", nargs="?", help="rule ID or name (omit to list all rules)")
+    e.add_argument("--list", dest="list_rules", action="store_true", help="list all rules and their defaults")
     e.set_defaults(func=cmd_explain)
 
     i = sub.add_parser("install", help="install the Claude Code hooks or the git pre-commit hook")

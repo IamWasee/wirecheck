@@ -4,7 +4,7 @@ from textwrap import dedent
 
 import pytest
 
-from wirecheck.config import ALL_RULES, DEFAULT_OFF, RULE_DOCS, Config, load_config
+from wirecheck.config import ALL_RULES, DEFAULT_OFF, DEFAULT_SEVERITY, RULE_DOCS, Config, load_config
 from wirecheck.conventions import CAMEL, PASCAL, SNAKE, UPPER, find_hubs, mine, naming_style
 from wirecheck.deps import DependencyOracle, declared_distributions, normalise
 from wirecheck.index import build_index
@@ -19,7 +19,7 @@ def write(root, files):
 
 # config -------------------------------------------------------------------------------
 def test_every_rule_is_documented_and_numbered_by_family():
-    assert set(ALL_RULES) == set(RULE_DOCS)
+    assert set(ALL_RULES) == set(RULE_DOCS) == set(DEFAULT_SEVERITY)
     assert len(ALL_RULES) == 29
     assert {r[2] for r in ALL_RULES} == {"1", "2", "3", "4", "5", "6"}
     assert set(ALL_RULES) >= DEFAULT_OFF
