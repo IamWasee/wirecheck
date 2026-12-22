@@ -110,12 +110,12 @@ jobs:
 
 | Family | Rule | Catches |
 | --- | --- | --- |
-| **Existence** | WC100 syntax-error | a changed file that does not parse |
-| | WC101 unresolved-import | `from app.users import find_user` when `find_user` does not exist |
-| | WC102 unknown-package | a package that is neither installed nor declared (a hallucinated dependency) |
-| | WC103 unresolved-module-attribute | `utils.slugify_title()` when `utils` has no such function |
-| | WC104 undefined-name | a name used but never defined or imported |
-| | WC105 unknown-member | `self.repo.find_by_email()` when the repository class has `get_by_email` |
+| **Existence** | [WC100 syntax-error](docs/rules/WC100.md) | a changed file that does not parse |
+| | [WC101 unresolved-import](docs/rules/WC101.md) | `from app.users import find_user` when `find_user` does not exist |
+| | [WC102 unknown-package](docs/rules/WC102.md) | a package that is neither installed nor declared (a hallucinated dependency) |
+| | [WC103 unresolved-module-attribute](docs/rules/WC103.md) | `utils.slugify_title()` when `utils` has no such function |
+| | [WC104 undefined-name](docs/rules/WC104.md) | a name used but never defined or imported |
+| | [WC105 unknown-member](docs/rules/WC105.md) | `self.repo.find_by_email()` when the repository class has `get_by_email` |
 | **Interface** | WC201 bad-call | wrong keyword, too many or missing arguments to a project function, method or class |
 | | WC202 broken-caller | a signature change that breaks call sites the change did not touch |
 | | WC203 dangling-reference | a renamed or deleted symbol or module that other files still use |
