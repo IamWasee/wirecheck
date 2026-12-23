@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 - "Tests pass" claims are judged on how agents really run tests. Runs through the PowerShell tool,
   `cd app` + newline + `pytest`, `timeout`, `coverage run`, `dotnet test` and similar runners now count; a subagent,
   an MCP command tool or an unknown script gives `unknown` instead of an error; editing the README after
@@ -29,6 +29,9 @@
   as constructor parameters, so passing an `init=False` field is caught and the hint shows the real signature.
 - WC201 catches too many positional arguments to dataclasses, attrs classes and NamedTuples, counting
   keyword-only fields (`_: KW_ONLY`, `kw_only=True` on the field or the decorator) as keyword-only.
+- `check --format gitlab` writes a GitLab Code Quality report (#14).
+- `wirecheck explain` without a rule lists every rule with its defaults (#17).
+- Documentation pages for WC100 to WC105 (#18).
 
 ## 0.1.1 (2026-12-15)
 - First release on PyPI (`pip install wirecheck`), published from GitHub Actions with trusted publishing.
