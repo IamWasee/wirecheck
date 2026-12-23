@@ -14,7 +14,6 @@ from pathlib import Path
 
 from . import __version__
 from .model import Severity
-from .report import FORMATS
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -275,7 +274,7 @@ def cmd_trust(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def cmd_statusline(args: argparse.Namespace) -> int:
+def cmd_statusline(args: argparse.Namespace | None = None) -> int:
     from . import trust
 
     try:  # a status line must never break the bar it lives in
@@ -321,6 +320,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
+    from .report import FORMATS
+
     p = argparse.ArgumentParser(
         prog="wirecheck",
         description="Hold an AI agent's change to the unwritten contracts of a Python repository.",
@@ -400,6 +401,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if (sys.argv[1:] if argv is None else argv) == ["statusline"]:
+        return cmd_statusline()  # runs on every update of the status bar, so it skips what the parser loads
     parser = build_parser()
     try:
         args = parser.parse_args(argv)

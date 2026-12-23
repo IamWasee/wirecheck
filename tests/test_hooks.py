@@ -214,6 +214,35 @@ def test_install_claude_rejects_invalid_json(tmp_path):
     assert settings.read_text() == "{not json"
 
 
+def test_install_statusline_new_file_then_again(claude_home):
+    res = hooks.install_statusline(command="wirecheck")
+    settings = claude_home / "settings.json"
+    assert res.changed and res.path == settings and res.backup is None
+    assert json.loads(settings.read_text()) == {"statusLine": {"type": "command", "command": "wirecheck statusline"}}
+    before = settings.read_bytes()
+    again = hooks.install_statusline(command="/other/python -m wirecheck")
+    assert not again.changed and settings.read_bytes() == before
+
+
+def test_install_statusline_keeps_other_settings(claude_home):
+    settings = claude_home / "settings.json"
+    original = json.dumps({"model": "opus", "hooks": {"Stop": []}})
+    settings.write_text(original)
+    res = hooks.install_statusline(command="wirecheck")
+    data = json.loads(settings.read_text())
+    assert data.pop("statusLine")["command"] == "wirecheck statusline" and data == json.loads(original)
+    assert res.backup.read_text() == original
+
+
+@pytest.mark.parametrize("text", ['{"statusLine": {"type": "command", "command": "./mine.sh"}}', "{not json"])
+def test_install_statusline_leaves_what_it_cannot_change(claude_home, text):
+    settings = claude_home / "settings.json"
+    settings.write_text(text)
+    with pytest.raises(ValueError):
+        hooks.install_statusline(command="wirecheck")
+    assert settings.read_text() == text and list(claude_home.iterdir()) == [settings]
+
+
 def test_install_git(repo):
     res = hooks.install_git(repo, command="wirecheck")
     hook = repo / ".git" / "hooks" / "pre-commit"
