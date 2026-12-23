@@ -20,7 +20,8 @@ from .claims import _EDIT_TOOLS, _SHELL_TOOLS, _test_command
 
 RECENT = 7  # days, compared with everything before them
 SURE = 2.58  # z for 99%: many rows are compared at once, so a looser bar would report noise as change
-Days = dict[tuple[str, str, str], Counter]  # (day, model, effort) -> counts
+MIN_SESSIONS = 5  # on each side of a move: with fewer, one long task looks like a new habit
+Days = dict[tuple[str, str, str, int], Counter]  # (day, model, effort, session) -> counts
 
 # Some models read through the shell (`sed -n`, `rg`) instead of Read. Counting only the tool could show a fall in
 # reading that never happened.
@@ -51,7 +52,7 @@ def _piped(command: str) -> bool:
     return False
 
 
-def _count(entry: dict, days: Days, done: set[str]) -> None:
+def _count(entry: dict, days: Days, done: set[str], session: int) -> None:
     """The tool calls of one assistant line."""
     msg = entry.get("message")
     if entry.get("type") != "assistant" or entry.get("isSidechain") or not isinstance(msg, dict):
@@ -59,7 +60,7 @@ def _count(entry: dict, days: Days, done: set[str]) -> None:
     content, model = msg.get("content"), str(msg.get("model") or "")
     if not isinstance(content, list) or not model or model.startswith("<"):
         return
-    key = (str(entry.get("timestamp") or "")[:10], trust.short_model(model), str(entry.get("effort") or "-"))
+    key = (str(entry.get("timestamp") or "")[:10], trust.short_model(model), str(entry.get("effort") or "-"), session)
     for block in content:
         if not isinstance(block, dict) or block.get("type") != "tool_use":
             continue
@@ -86,7 +87,7 @@ def _count(entry: dict, days: Days, done: set[str]) -> None:
                     c["piped"] += _piped(command)
 
 
-def tally(lines: Iterable[str], days: Days, seen: set[str], done: set[str]) -> None:
+def tally(lines: Iterable[str], days: Days, seen: set[str], done: set[str], session: int) -> None:
     """Add one session's tool calls and stops to `days`, reading its lines once."""
 
     def watch() -> Iterator[str]:
@@ -97,11 +98,11 @@ def tally(lines: Iterable[str], days: Days, seen: set[str], done: set[str]) -> N
                 except ValueError:
                     entry = None
                 if isinstance(entry, dict):
-                    _count(entry, days, done)
+                    _count(entry, days, done, session)
             yield raw
 
     for stop in trust.follow(watch(), trust.State(), seen):
-        c = days.setdefault((stop.day, trust.short_model(stop.model), stop.effort or "-"), Counter())
+        c = days.setdefault((stop.day, trust.short_model(stop.model), stop.effort or "-", session), Counter())
         c["stops"] += 1
         c["passed"] += stop.result == trust.PASSED
         c["nothing"] += stop.result == trust.NOTHING
@@ -115,10 +116,11 @@ def read_logs(root: Path) -> tuple[Days, int, int]:
     seen: set[str] = set()
     done: set[str] = set()
     read = skipped = 0
-    for _, path in sorted((p.stat().st_mtime, p) for p in root.rglob("*.jsonl") if "subagents" not in p.parts):
+    logs = sorted((p.stat().st_mtime, p) for p in root.rglob("*.jsonl") if "subagents" not in p.parts)
+    for number, (_, path) in enumerate(logs):
         try:
             with path.open(encoding="utf-8-sig", errors="replace") as fh:
-                tally(fh, days, seen, done)
+                tally(fh, days, seen, done, number)
         except (OSError, MemoryError):
             skipped += 1  # one unreadable log must not cost the whole report
             continue
@@ -155,11 +157,11 @@ def _row(label: str, c: Counter) -> str:
     )
 
 
-def _differs(a: int, n: int, b: int, m: int) -> bool:
-    """Two-proportion z-test: a of n against b of m."""
-    p = (a + b) / (n + m)
-    spread = math.sqrt(p * (1 - p) * (1 / n + 1 / m))
-    return spread > 0 and abs(a / n - b / m) / spread >= SURE
+def _differs(old: float, new: float, both: float, first: int, last: int) -> bool:
+    """Two-proportion z-test on `first` and `last` sessions. Stops inside one session are not independent, so a
+    whole session counts as one observation."""
+    spread = math.sqrt(both * (1 - both) * (1 / first + 1 / last))
+    return spread > 0 and abs(old - new) / spread >= SURE
 
 
 def _moved(days: Days, newest: str) -> list[str]:
@@ -167,33 +169,40 @@ def _moved(days: Days, newest: str) -> list[str]:
     cut = (date.fromisoformat(newest) - timedelta(days=RECENT - 1)).isoformat()
     out: list[str] = []
     compared: list[str] = []
-    for who in sorted({(model, effort) for _, model, effort in days}):
-        mine = {day: c for (day, model, effort), c in days.items() if (model, effort) == who}
-        old, new = (_total(c for day, c in mine.items() if (day >= cut) is recent) for recent in (False, True))
+    for who in sorted({(model, effort) for _, model, effort, _ in days}):
+        sides: tuple[list, list] = ([], [])  # (session, counts): before these days, and within them
+        for (day, model, effort, session), c in days.items():
+            if (model, effort) == who and c["stops"]:
+                sides[day >= cut].append((session, c))
+        old, new = (_total(c for _, c in side) for side in sides)
+        first, last = (len({session for session, _ in side}) for side in sides)
         n, m = old["stops"], new["stops"]
-        if min(n, m) < trust.MIN_STOPS:
+        if min(n, m) < trust.MIN_STOPS or min(first, last) < MIN_SESSIONS:
             continue
         compared.append(" ".join(who))
         for key, words in MOVES.items():
-            if _differs(old[key], n, new[key], m):
-                out.append(f"  {' '.join(who)}: {words}: {old[key] / n:.0%} -> {new[key] / m:.0%} ({n} and {m} stops)")
+            a, b = old[key] / n, new[key] / m
+            if _differs(a, b, (old[key] + new[key]) / (n + m), first, last):
+                size = f"{n} stops in {first} sessions, then {m} in {last}"
+                out.append(f"  {' '.join(who)}: {words}: {a:.0%} -> {b:.0%} ({size})")
     if out:
         return out
     if compared:
         return [f"  Nothing moved by more than chance would explain (compared: {', '.join(compared)})."]
-    return [f"  No model has {trust.MIN_STOPS} stops both in these days and before them. Nothing to compare yet."]
+    need = f"{trust.MIN_STOPS} stops from {MIN_SESSIONS} sessions"
+    return [f"  No model has {need} both in these days and before them. Nothing to compare yet."]
 
 
 def render(days: Days, read: int, skipped: int = 0, *, color: bool = False) -> str:
     def bold(text: str) -> str:
         return f"\033[1m{text}\033[0m" if color else text
 
-    known = sorted(day for day, _, _ in days if day)
+    known = sorted(day for day, *_ in days if day)
     if not known:
         return f"Read {read} Claude Code sessions. There are no tool calls in them yet.\n"
     weeks: dict[date, list[Counter]] = {}
     models: dict[str, list[Counter]] = {}
-    for (day, model, effort), c in days.items():
+    for (day, model, effort, _), c in days.items():
         models.setdefault(f"{model} {effort}", []).append(c)
         if day:
             d = date.fromisoformat(day)
@@ -221,7 +230,8 @@ def render(days: Days, read: int, skipped: int = 0, *, color: bool = False) -> s
         "  reads/edit: files read or searched for each code edit",
         "  partial: share of test runs that ran only part of the suite",
         "  piped: share of Bash test runs piped into tail, grep and the like, so the exit status is not the test's",
-        "  A move is listed at 99% on a two-proportion test. It does not say why: your tasks change too.",
+        f"  A move needs {MIN_SESSIONS} sessions on each side and a 99% test that counts a session as one observation.",
+        "  It does not say why it moved: your tasks change too.",
     ]
     if (date.fromisoformat(known[-1]) - date.fromisoformat(known[0])).days < 28:
         out.append("  To keep more history, raise cleanupPeriodDays in Claude Code's settings (default 30 days).")

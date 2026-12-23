@@ -42,8 +42,8 @@ def bash(command, output="3 passed in 0.10s"):
 
 def tallied(*sessions) -> Counter:
     days, seen, done = {}, set(), set()
-    for lines in sessions:
-        trend.tally(lines, days, seen, done)
+    for number, lines in enumerate(sessions):
+        trend.tally(lines, days, seen, done, number)
     return trend._total(days.values())
 
 
@@ -103,14 +103,14 @@ def stops(n, *, diff: bool, day: str) -> list[list[str]]:
 
 def report(*sessions) -> str:
     days, seen, done = {}, set(), set()
-    for lines in sessions:
-        trend.tally(lines, days, seen, done)
+    for number, lines in enumerate(sessions):
+        trend.tally(lines, days, seen, done, number)
     return trend.render(days, len(sessions))
 
 
 def test_a_clear_move_is_listed():
     out = report(*stops(12, diff=False, day="2026-03-02"), *stops(12, diff=True, day="2026-03-16"))
-    assert "opus-5-6 high: it looked at its own diff: 0% -> 100% (12 and 12 stops)" in out
+    assert "opus-5-6 high: it looked at its own diff: 0% -> 100% (12 stops in 12 sessions, then 12 in 12)" in out
     assert "nothing was run after its last edit:" not in out  # it did not move
 
 
@@ -123,6 +123,14 @@ def test_noise_is_not_a_move():
 def test_too_few_stops_are_counts_and_never_a_move():
     out = report(*stops(3, diff=False, day="2026-03-02"), *stops(3, diff=True, day="2026-03-16"))
     assert "3/6" in out  # own diff, both weeks together
+    assert "Nothing to compare yet." in out
+
+
+def test_many_stops_from_a_few_sessions_are_not_a_move():
+    before = stops(12, diff=False, day="2026-03-02")
+    after = [sum(stops(6, diff=True, day="2026-03-16"), []) for _ in range(3)]  # 18 stops, but only 3 sessions
+    out = report(*before, *after)
+    assert "100%" not in out.split("What moved")[1]
     assert "Nothing to compare yet." in out
 
 
