@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/NAMAN-VERMA-02/wirecheck/actions/workflows/ci.yml/badge.svg)](https://github.com/NAMAN-VERMA-02/wirecheck/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/wirecheck)](https://pypi.org/project/wirecheck/) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue) ![zero deps](https://img.shields.io/badge/runtime%20deps-0-brightgreen) ![License](https://img.shields.io/github/license/NAMAN-VERMA-02/wirecheck)
 
-<p align="center"><img src="docs/img/hero.svg" alt="An agent says done; wirecheck finds a missing method, a bad keyword and an unregistered module" width="880"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/NAMAN-VERMA-02/wirecheck/main/docs/img/hero.svg" alt="An agent says done; wirecheck finds a missing method, a bad keyword and an unregistered module" width="880"></p>
 
 **Your coding agent says "Done. All tests pass." wirecheck checks whether that is true, and whether the new code is connected to the rest of the repo.**
 
@@ -151,12 +151,12 @@ shop/repo.py:
 
 | Family | Rule | Catches |
 | --- | --- | --- |
-| **Existence** | [WC100 syntax-error](docs/rules/WC100.md) | a changed file that does not parse |
-| | [WC101 unresolved-import](docs/rules/WC101.md) | `from app.users import find_user` when `find_user` does not exist |
-| | [WC102 unknown-package](docs/rules/WC102.md) | a package that is neither installed nor declared (a hallucinated dependency) |
-| | [WC103 unresolved-module-attribute](docs/rules/WC103.md) | `utils.slugify_title()` when `utils` has no such function |
-| | [WC104 undefined-name](docs/rules/WC104.md) | a name used but never defined or imported |
-| | [WC105 unknown-member](docs/rules/WC105.md) | `self.repo.find_by_email()` when the repository class has `get_by_email` |
+| **Existence** | [WC100 syntax-error](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC100.md) | a changed file that does not parse |
+| | [WC101 unresolved-import](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC101.md) | `from app.users import find_user` when `find_user` does not exist |
+| | [WC102 unknown-package](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC102.md) | a package that is neither installed nor declared (a hallucinated dependency) |
+| | [WC103 unresolved-module-attribute](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC103.md) | `utils.slugify_title()` when `utils` has no such function |
+| | [WC104 undefined-name](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC104.md) | a name used but never defined or imported |
+| | [WC105 unknown-member](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC105.md) | `self.repo.find_by_email()` when the repository class has `get_by_email` |
 | **Interface** | WC201 bad-call | wrong keyword, too many or missing arguments to a project function, method or class |
 | | WC202 broken-caller | a signature change that breaks call sites the change did not touch |
 | | WC203 dangling-reference | a renamed or deleted symbol or module that other files still use |
@@ -196,7 +196,7 @@ Use `wirecheck explain WC105` or
 | Speed, 1,000 modules, one changed file | 0.96 s cold, 0.54 s warm |
 
 Labels were made by the author, not by an independent reviewer. Method, intervals and failures:
-[docs/EVALUATION.md](docs/EVALUATION.md).
+[docs/EVALUATION.md](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/EVALUATION.md).
 
 When wirecheck cannot be sure (star imports, `__getattr__`, metaclasses, `**kwargs`, unknown
 decorators), it stays silent.
@@ -215,7 +215,7 @@ git diff ──► change set (added/removed/changed symbols and signatures)
                  CLI · Claude Code hooks · git hook · GitHub Action · MCP server
 ```
 
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Related work: [docs/RESEARCH.md](docs/RESEARCH.md).
+Details: [docs/ARCHITECTURE.md](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/ARCHITECTURE.md). Related work: [docs/RESEARCH.md](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/RESEARCH.md).
 
 <details>
 <summary><b>Configuration</b></summary>
@@ -249,7 +249,7 @@ Silence one line with `# wirecheck: ignore[WC105]` (or `# wirecheck: ignore`).
 
 ## 🤝 Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). False-positive reports are the most valuable
+See [CONTRIBUTING.md](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/CONTRIBUTING.md). False-positive reports are the most valuable
 contribution of all.
 
 Thanks to the people whose pull requests are in wirecheck:
