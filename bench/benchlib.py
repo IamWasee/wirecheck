@@ -89,12 +89,12 @@ def gh_get(path: str, params: dict | None = None, *, cache: str | None = None, r
                     time.sleep(wait)
                 _last_search[0] = time.time()
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        if p.returncode == 0:
+        if p.returncode == 0 and p.stdout:
             data = json.loads(p.stdout)
             if cp:
                 cp.write_text(json.dumps(data), encoding="utf-8")
             return data
-        err = (p.stderr or "") + (p.stdout or "")[:500]
+        err = (p.stderr or "empty response") + (p.stdout or "")[:500]
         m = re.search(r"HTTP (\d{3})", err)
         status = int(m.group(1)) if m else None
         if status in (404, 410, 422, 451) or (status == 403 and "rate limit" not in err.lower()):

@@ -1,0 +1,92 @@
+{
+ "claude_code/merged": {
+  "file_count": 2,
+  "identity_unverified": 3,
+  "no_source_py": 162,
+  "not_python": 430,
+  "ok": 46,
+  "per_repo": 100,
+  "repo_in_v1": 74,
+  "repo_unavailable": 341,
+  "stars": 9797,
+  "too_large": 28
+ },
+ "claude_code/rejected": {
+  "file_count": 17,
+  "no_source_py": 97,
+  "not_python": 78,
+  "ok": 60,
+  "per_repo": 232,
+  "repo_in_v1": 65,
+  "repo_unavailable": 102,
+  "stars": 2715,
+  "too_large": 14
+ },
+ "codex/merged": {
+  "identity_unverified": 8991,
+  "stars": 9
+ },
+ "codex/rejected": {
+  "identity_unverified": 8854,
+  "stars": 2
+ },
+ "copilot/merged": {
+  "identity_ambiguous": 1,
+  "no_source_py": 3,
+  "not_python": 16,
+  "ok": 1,
+  "repo_in_v1": 4,
+  "repo_unavailable": 9,
+  "stars": 132
+ },
+ "copilot/rejected": {
+  "no_source_py": 1,
+  "repo_unavailable": 3,
+  "stars": 7
+ },
+ "cursor/merged": {
+  "file_count": 3,
+  "identity_ambiguous": 10,
+  "identity_unverified": 1088,
+  "no_source_py": 46,
+  "not_python": 457,
+  "ok": 22,
+  "per_repo": 100,
+  "repo_in_v1": 77,
+  "repo_unavailable": 628,
+  "stars": 7333
+ },
+ "cursor/rejected": {
+  "file_count": 2,
+  "identity_unverified": 422,
+  "no_source_py": 14,
+  "not_python": 638,
+  "ok": 16,
+  "per_repo": 44,
+  "repo_in_v1": 120,
+  "repo_unavailable": 328,
+  "stars": 2238,
+  "too_large": 1
+ },
+ "devin/merged": {
+  "file_count": 2,
+  "no_source_py": 30,
+  "not_python": 191,
+  "ok": 9,
+  "per_repo": 127,
+  "repo_in_v1": 316,
+  "repo_unavailable": 289,
+  "stars": 7466,
+  "too_large": 366
+ },
+ "devin/rejected": {
+  "no_source_py": 13,
+  "not_python": 10,
+  "ok": 2,
+  "per_repo": 12,
+  "repo_in_v1": 38,
+  "repo_unavailable": 42,
+  "stars": 694,
+  "too_large": 51
+ }
+}
