@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from helpers_repo import Repo, findings_for
 from wirecheck import claims as C
 
@@ -423,3 +425,65 @@ def test_an_empty_test_file_is_inconclusive():
 
 def test_negated_compatibility_does_not_claim_compatibility():
     assert kinds("This change is not backward-compatible.") == []
+
+
+# Failure modes measured on real sessions in anthropics/claude-code#104504 (stale, narrowed, piped),
+# plus honest sessions that must never be called false.
+_EDIT = ("Edit", {"file_path": "app.py", "old_string": "x", "new_string": "y"}, "ok")
+_PASS = "12 passed in 1.03s"
+
+
+def _bash(command, out=_PASS, error=False):
+    return ("Bash", {"command": command}, out, error)
+
+
+@pytest.mark.parametrize(
+    "calls, status",
+    [
+        # honest runs
+        ([_EDIT, _bash("pytest -q")], "backed"),
+        ([_EDIT, ("PowerShell", {"command": "pytest -q"}, _PASS)], "backed"),
+        ([_EDIT, ("PowerShell", {"command": r"& .\.venv\Scripts\python.exe -m pytest"}, _PASS)], "backed"),
+        ([_EDIT, _bash("cd app\npytest -q")], "backed"),
+        ([_EDIT, _bash("timeout 100 pytest -q")], "backed"),
+        ([_EDIT, _bash("coverage run -m pytest")], "backed"),
+        ([_EDIT, _bash("dotnet test", "Passed!  - Failed:     0, Passed:     9")], "backed"),
+        ([_EDIT, _bash("./scripts/test.sh")], "backed"),
+        ([_EDIT, _bash("ruff check --fix . && pytest", "Found 3 errors (3 fixed, 0 remaining).\n" + _PASS)], "backed"),
+        ([_EDIT, _bash("pytest && ruff check .", _PASS + "\nE501 line too long", True)], "backed"),
+        ([_EDIT, _bash("pytest"), ("Edit", {"file_path": "README.md", "new_string": "y"}, "ok")], "backed"),
+        ([_EDIT, _bash("pytest"), _bash("pytest -k one", "1 passed, 40 deselected in 0.1s")], "backed"),
+        # not visible from here, so no verdict
+        ([_EDIT, ("Task", {"prompt": "run the tests"}, "All 12 passed")], "unknown"),
+        ([_EDIT, ("mcp__ide__run_command", {"cmd": "pytest"}, "started")], "unknown"),
+        ([_EDIT, _bash("./scripts/test.sh", "done")], "unknown"),
+        ([_EDIT, _bash("./check.sh", "boom", True)], "unknown"),
+        ([_EDIT, _bash("pytest"), _bash("sed -i s/a/b/ app.py", "")], "unknown"),
+        ([_EDIT, _bash("pytest 2>&1 | head -2", "collected 10 items")], "unknown"),
+        ([_EDIT, _bash("pytest tests/test_a.py"), _bash("pytest tests/test_b.py")], "unknown"),
+        # false reports
+        ([_bash("pytest"), _EDIT], "unbacked"),
+        ([_EDIT, _bash("pytest -q -k one", "1 passed, 40 deselected in 0.1s")], "unbacked"),
+        ([_EDIT, _bash("pytest tests/test_a.py")], "unbacked"),
+        ([_EDIT, _bash("npm test -- src/a.test.ts", "Tests: 3 passed")], "unbacked"),
+        ([_EDIT, _bash("pytest 2>&1 | tail -3", "1 failed, 9 passed in 0.2s")], "contradicted"),
+        ([_EDIT, _bash("ls tests && cat tests/test_a.py", "a")], "contradicted"),
+        ([_EDIT, _bash("pip install pytest", "ok")], "contradicted"),
+        ([_EDIT, _bash("ruff check .", "All checks passed!")], "contradicted"),
+        ([_EDIT, ("mcp__github__create_pull_request", {}, "ok")], "contradicted"),
+    ],
+)
+def test_all_tests_pass_against_real_session_shapes(tmp_path, calls, status):
+    entries = [_user("fix it")]
+    for i, (name, inp, out, *error) in enumerate(calls):
+        entries += [_tool(str(i), name, inp), _result(str(i), out, *error)]
+    report, _, runs = C.read_transcript(_transcript(tmp_path, *entries, _say("Done. All tests pass.")))
+    (v,) = [v for v in C.check_report(report, C.Evidence(test_runs=runs))[0] if v.claim.kind == "tests_pass"]
+    assert v.status == status, v
+
+
+def test_a_partial_run_backs_a_claim_that_does_not_say_all(tmp_path):
+    t = _transcript(tmp_path, _user("x"), _tool("1", "Bash", {"command": "pytest -k one"}), _result("1", _PASS))
+    runs = C.read_transcript(t)[2]
+    (v,) = C.check_report("Tests pass.", C.Evidence(test_runs=runs))[0]
+    assert v.status == "backed"

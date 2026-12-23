@@ -47,6 +47,7 @@ class TestRun:
     command: str
     ok: bool | None  # None when there is no conclusive result
     after_last_edit: bool
+    partial: bool = False  # only a selected part of the suite (`-k`, one test file)
 
 
 @dataclass
@@ -110,51 +111,109 @@ def parse_unified_diff(text: str) -> list[FileDiff]:
 _TEST_CMD = re.compile(
     r"(?:pytest|py\.test|(?:py|python[\d.]*)\s+-m\s+(?:pytest|unittest)|tox|nox|"
     r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|jest|vitest|mocha|go\s+test|cargo\s+(?:test|nextest run)|"
-    r"make\s+(?:test|check)|gradle\w*\s+test|mvn\w*\s+test|rspec|phpunit|ctest)(?=\s|$)"
+    r"make\s+(?:test|check)|gradle\w*\s+test|mvn\w*\s+test|rspec|phpunit|ctest|"
+    r"(?:python[\d.]*\s+-m\s+)?coverage\s+run\s+-m\s+(?:pytest|unittest)|"
+    r"(?:dotnet|deno|swift|bazel|mix|flutter|dart|hatch)\s+test|node\s+--test)(?=\s|$)"
 )
+# Not a runner we know, but the words say it may run tests: `./scripts/test.sh`, `just ci`.
+_MAYBE_TESTS = re.compile(r"test|spec|check|verify|\bci\b|\btox\b|\bnox\b", re.I)
+# Programs that never run a test suite, whatever their arguments mention.
+_NEVER_TESTS = re.compile(
+    r"(?:ls|dir|cat|bat|head|tail|less|e?grep|rg|ag|find|fd|cd|pushd|popd|pwd|echo|printf|sed|awk|wc|sort|uniq|diff|"
+    r"mkdir|touch|rm|cp|mv|chmod|ln|tree|stat|which|where|git|gh|curl|wget|sleep|export|set|source|true|"
+    r"ruff|mypy|pyright|black|isort|flake8|pylint|eslint|prettier|tsc|wirecheck|pip3?|pipx|"
+    r"(?:get|set|test|remove|new|copy|move|select|write|join)-\w+)",
+    re.I,
+)
+# In-place edits made through the shell. Which files they touch is unknown.
+_SHELL_EDIT = re.compile(
+    r"\b(?:sed|perl)\s+-\w*i|\bgit\s+apply\b|\bpatch\s+-|\b(?:set|add)-content\b|\bout-file\b", re.I
+)
+_INSTALLS = {"install", "add", "sync", "lock", "uninstall", "remove", "ci"}
+_PACKAGE_MANAGERS = {"npm", "pnpm", "yarn", "bun", "uv", "poetry", "pipenv", "pdm", "cargo", "apt", "apt-get", "brew"}
+_RUN_PREFIXES = {"uv", "poetry", "pipenv", "pdm", "hatch", "pixi", "rye"}
+_SHELL_TOOLS = {"Bash", "PowerShell"}
+# Tools that can run a test suite where this transcript does not show it.
+_DELEGATES = re.compile(r"^(?:Task|Agent)$|^mcp__.*(?:run|exec|shell|bash|terminal|command|test)", re.I)
+_PARTIAL_OPTIONS = {"-k", "-m", "--lf", "--last-failed", "--testNamePattern", "-run", "--filter"}
+_ONE_TEST_FILE = re.compile(r"::|(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test)\.(?:py|go)$|\.(?:test|spec)\.[cm]?[jt]sx?$")
+# Prose never makes a test run stale. Agents often update the README or changelog last.
+_PROSE = (".md", ".rst", ".txt", ".adoc")
 _TEST_FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|errors?|failures?)\b|^FAILED\b|^ERROR\b|test result: FAILED|"
-    r"^FAIL\b|^--- FAIL|\bAssertionError\b|\bnpm ERR!|exit code [1-9]|(?:Failures|Errors):\s*[1-9]",
+    r"^FAIL\b|^--- FAIL|^Failed!|^# fail [1-9]|\bAssertionError\b|\bnpm ERR!|exit code [1-9]|(?:Failures|Errors):\s*[1-9]",
     re.MULTILINE,
 )
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _NO_TESTS = re.compile(r"\b(?:no tests (?:ran|found|collected)|ran 0 tests|0 passing)\b", re.I)
+# pytest's closing line decides over anything printed before it, such as a linter's "3 errors fixed".
+_PYTEST_SUMMARY = re.compile(
+    r"^=*\s*(\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b.*) in [\d.]+s", re.M
+)
 _TEST_PASSED = re.compile(
     r"\b[1-9]\d* (?:passed|passing|successes)\b|^OK(?:\s|$)|^ok\s+|^PASS\b|test result: ok|"
-    r"^Tests run: [1-9]\d*, Failures: 0, Errors: 0|^BUILD SUCCESS(?:FUL)?\b",
+    r"^Tests run: [1-9]\d*, Failures: 0, Errors: 0|^BUILD SUCCESS(?:FUL)?\b|^Passed!|^# pass [1-9]",
     re.MULTILINE,
 )
 _DRY_RUN = {"--version", "-V", "--help", "-h", "--collect-only", "--co", "--listTests", "--dry-run", "--no-run"}
 _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "str_replace_editor"}
 
 
-def _test_command(command: str) -> str | None:
-    """Recognise the executable, not a package install, quoted example or filename."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+def _test_command(command: str) -> tuple[str, bool, bool] | None:
+    """(runner, known, partial) when a shell command runs tests, or may run them (known=False)."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
+    lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.escape = ""  # preserve backslashes in Windows executable paths
     try:
         words = list(lexer)
-    except ValueError:
-        return None
+    except ValueError:  # a heredoc or quoting we cannot follow
+        return ("a shell command", False, False) if _MAYBE_TESTS.search(command) else None
+    maybe = None
     args: list[str] = []
     for word in [*words, ";"]:
-        if word not in {";", "&&", "||", "|", "&"}:
+        if word.strip(";&|\n"):
             args.append(word)
             continue
-        if not args:
-            continue
-        while args and (args[0] in {"env", "npx", "time", "exec"} or re.match(r"^\w+=", args[0])):
+        while args and (args[0] in {"env", "npx", "time", "exec", "sudo"} or re.match(r"^\w+=", args[0])):
             args.pop(0)
-        if args[:2] in (["uv", "run"], ["poetry", "run"], ["pipenv", "run"], ["pnpm", "exec"], ["bundle", "exec"]):
+        if args and args[0] == "timeout":
+            args = args[next((i + 1 for i, a in enumerate(args) if a[:1].isdigit()), 1) :]
+        if (len(args) > 1 and args[0] in _RUN_PREFIXES and args[1] == "run") or args[:2] in (
+            ["pnpm", "exec"],
+            ["bundle", "exec"],
+        ):
             args = args[2:]
         if args and not _DRY_RUN.intersection(args):
             args[0] = args[0].replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".exe")
-            if match := _TEST_CMD.match(" ".join(args)):
+            line = " ".join(args)
+            if match := _TEST_CMD.match(line):
+                rest = line[match.end() :].split()
+                partial = any(a.split("=")[0] in _PARTIAL_OPTIONS or _ONE_TEST_FILE.search(a) for a in rest)
                 # Only display the runner. An environment prefix or arguments may be sensitive.
-                return match.group()
+                return match.group(), True, partial
+            installs = args[0] in _PACKAGE_MANAGERS and _INSTALLS.intersection(args[1:3]) or args[1:3] == ["-m", "pip"]
+            if not _NEVER_TESTS.fullmatch(args[0]) and not installs and _MAYBE_TESTS.search(line):
+                maybe = args[0], False, False
         args = []
-    return None
+    return maybe
+
+
+def _test_outcome(text: str, is_error: bool, known: bool) -> bool | None:
+    """Whether a run passed; None when its output does not settle it."""
+    if summaries := _PYTEST_SUMMARY.findall(text):
+        if re.search(r"\b[1-9]\d* (?:failed|errors?)\b", summaries[-1]):
+            return False
+        return True if re.search(r"\b[1-9]\d* passed\b", summaries[-1]) else None
+    if not known:  # its failure may have nothing to do with tests
+        return None
+    if _TEST_FAILED.search(text):
+        return False
+    if _NO_TESTS.search(text):
+        return None
+    if is_error:
+        return False
+    return True if _TEST_PASSED.search(text) else None
 
 
 def _content_text(content) -> str:
@@ -169,11 +228,12 @@ def read_transcript(path: str | Path) -> tuple[str, list[FileDiff], list[TestRun
     """Read the last task in one pass. Incomplete logs cannot prove that no tests ran."""
     report = ""
     changes: list[tuple[int, str, dict]] = []
-    calls: dict[str, tuple[int, str]] = {}
+    calls: dict[str, tuple[int, str, bool, bool]] = {}
     results: dict[str, bool | None] = {}
     failed_edits: set[str] = set()
     incomplete = False
     has_prompt = False
+    shell_edit = -1
     with Path(path).open(encoding="utf-8-sig", errors="replace") as stream:
         for i, raw in enumerate(stream):
             if not raw.strip():
@@ -226,29 +286,29 @@ def read_transcript(path: str | Path) -> tuple[str, list[FileDiff], list[TestRun
                         continue
                     if name in _EDIT_TOOLS:
                         changes.append((i, tid, inp))
-                    elif name == "Bash" and (cmd := _test_command(str(inp.get("command") or ""))):
-                        calls[tid] = (i, cmd)
+                    elif name in _SHELL_TOOLS:
+                        command = str(inp.get("command") or "")
+                        if _SHELL_EDIT.search(command):
+                            shell_edit = i
+                        if cmd := _test_command(command):
+                            calls[tid] = (i, *cmd)
+                    elif _DELEGATES.search(name):
+                        calls[tid] = (i, name, False, False)
                 elif c.get("type") == "tool_result":
                     tid = str(c.get("tool_use_id") or "")
                     if c.get("is_error"):
                         failed_edits.add(tid)
-                    if tid in calls:
+                    if tid in calls and not _DELEGATES.search(calls[tid][1]):  # a subagent's word is not a test log
                         text = _ANSI.sub("", _content_text(c.get("content"))[-8000:])
-                        if _TEST_FAILED.search(text):
-                            results[tid] = False
-                        elif _NO_TESTS.search(text):
-                            results[tid] = None
-                        elif c.get("is_error"):
-                            results[tid] = False
-                        else:
-                            results[tid] = True if _TEST_PASSED.search(text) else None
+                        results[tid] = _test_outcome(text, bool(c.get("is_error")), calls[tid][2])
     edits: dict[str, FileDiff] = {}
     last_edit = -1
     for pos, tid, inp in changes:
         if tid in failed_edits:
             continue
-        last_edit = pos
         p = str(inp.get("file_path") or inp.get("path") or inp.get("notebook_path") or "")
+        if not p.lower().endswith(_PROSE):
+            last_edit = pos
         if not p:
             continue
         fd = edits.setdefault(p, FileDiff(path=p))
@@ -261,7 +321,12 @@ def read_transcript(path: str | Path) -> tuple[str, list[FileDiff], list[TestRun
                     fd.added.extend(edit[key].splitlines())
             if isinstance(edit.get("old_string"), str):
                 fd.removed.extend(edit["old_string"].splitlines())
-    runs = [TestRun(cmd, results.get(tid), pos > last_edit) for tid, (pos, cmd) in calls.items()]
+    runs = []
+    for tid, (pos, cmd, _, partial) in calls.items():
+        ok = results.get(tid)
+        if ok and pos < shell_edit:
+            ok = None
+        runs.append(TestRun(cmd, ok, pos > last_edit, partial))
     if incomplete or (not has_prompt and not calls):
         return report, list(edits.values()), None
     return report, list(edits.values()), runs
@@ -549,6 +614,9 @@ def _closest(name: str, text: str) -> str | None:
     return best[0] if best else None
 
 
+_WHOLE_SUITE = re.compile(r"\b(?:all|every|full|entire|whole)\b", re.I)
+
+
 def verify(claim: Claim, ev: Evidence) -> Verdict:
     files = ev.files
     if claim.kind == "tests":
@@ -629,9 +697,15 @@ def verify(claim: Claim, ev: Evidence) -> Verdict:
             return Verdict(claim, "unbacked", "the last recorded test run preceded the final edit")
         last = fresh[-1]
         if last.ok is None:
-            return Verdict(claim, "unknown", "the latest test command has no conclusive result")
+            return Verdict(claim, "unknown", "the latest command that may have run the tests settles nothing")
         if not last.ok:
             return Verdict(claim, "contradicted", f"the last test run after the final edit failed: `{last.command}`")
+        if _WHOLE_SUITE.search(claim.text) and not any(r.ok and not r.partial for r in fresh):
+            if len(fresh) > 1:
+                return Verdict(claim, "unknown", "several partial runs passed; they may not cover the whole suite")
+            return Verdict(
+                claim, "unbacked", f"only a selected part of the suite ran after the last edit (`{last.command}`)"
+            )
         return Verdict(claim, "backed", f"`{last.command}` passed after the last edit")
     if claim.kind == "compat":
         if ev.broken_callers:

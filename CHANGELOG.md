@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- "Tests pass" claims are judged on how agents really run tests. Runs through the PowerShell tool,
+  `cd app` + newline + `pytest`, `timeout`, `coverage run`, `dotnet test` and similar runners now count; a subagent,
+  an MCP command tool or an unknown script gives `unknown` instead of an error; editing the README after
+  the tests no longer makes the run stale. "All tests pass" after only `-k`, `--lf` or one test file is now
+  WC601. The failure modes come from anthropics/claude-code#104504.
 - `wirecheck demo` checks a sample change before and after a fix in a temporary repository.
 - `check --staged` reads imports, caller signatures, dependency manifests and rule settings
   from the Git index, including files outside a path filter.
