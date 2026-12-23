@@ -275,6 +275,18 @@ def cmd_trust(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_trend(args: argparse.Namespace) -> int:
+    from . import trend, trust
+
+    root = trust.log_root()
+    if not root.is_dir():
+        raise UsageError(f"no Claude Code logs in {root}; use Claude Code for a while, then come back")
+    print("wirecheck: reading your Claude Code logs, on this machine only ...", file=sys.stderr)
+    days, read, skipped = trend.read_logs(root)
+    sys.stdout.write(trend.render(days, read, skipped, color=_use_color(args, sys.stdout)))
+    return EXIT_OK
+
+
 def cmd_statusline(args: argparse.Namespace) -> int:
     from . import trust
 
@@ -380,6 +392,9 @@ def build_parser() -> argparse.ArgumentParser:
     t = sub.add_parser("trust", help='can you trust "done"? answered from your Claude Code logs (the default command)')
     t.add_argument("--days", type=positive_int, default=30, help="how far back to look (default 30)")
     t.set_defaults(func=cmd_trust, color=None)
+
+    g = sub.add_parser("trend", help="has your agent changed? its habits by week and model, from the same logs")
+    g.set_defaults(func=cmd_trend, color=None)
 
     b = sub.add_parser("statusline", help="run as Claude Code's status line (reads its JSON on stdin)")
     b.set_defaults(func=cmd_statusline)
