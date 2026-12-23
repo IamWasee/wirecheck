@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- `wirecheck demo` checks a sample change before and after a fix in a temporary repository.
+- `check --staged` reads imports, caller signatures, dependency manifests and rule settings
+  from the Git index, including files outside a path filter.
+- Report checks show backed, unknown, unbacked and contradicted claims in text, Markdown
+  and JSON. They handle the first commit, reverted edits, zero failures, dry runs and
+  missing results. A missing `--transcript` file is now a usage error.
+- CLI, MCP and hooks skip Python indexing for clean or non-Python diffs while still checking
+  reports. Parse cache entries distinguish test files from application code.
 - New rule family **Claims**: WC601 unbacked-claim and WC602 contradicted-claim check the agent's own
   report against the diff and, in the Claude Code Stop hook, against the transcript (did a test run
   after the last edit, and did it pass). `check --report FILE|-`, `check --transcript FILE`, and a

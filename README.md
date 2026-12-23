@@ -4,17 +4,35 @@
 
 <p align="center"><img src="docs/img/hero.svg" alt="An agent says done; wirecheck finds a missing method, a bad keyword and an unregistered module" width="880"></p>
 
-**Your repo has unwritten contracts. AI coding agents break them. wirecheck catches it before they say "done".**
+**Catch broken Python calls, missing registrations and unsupported claims before an agent finishes.**
 
-Agents write code that *looks* finished: it calls a method that does not exist, passes a
-keyword the function never had, adds a module nothing imports, leaves `pass` where the
-logic should be, or quietly special-cases the test. Linters do not know your project,
-type checkers are often not run, and the tests are the ones the agent wrote.
+WireCheck compares a change with the rest of your repository. A signature change can break
+a caller in an untouched file. A new handler can sit beside three registered handlers and
+never run. A summary can claim tests that the diff never added. WireCheck shows the exact
+call, registration point or missing evidence so you can check the fix.
 
-wirecheck learns the contracts of **your** repository (what exists, how it is called,
-where new code must be registered, which files change together, what finished code looks
-like here) and checks every agent change against them. Deterministic, offline, zero
-dependencies, no LLM in the loop.
+Runs locally with Python 3.11+ and Git. No API keys, model calls or runtime packages.
+WireCheck parses the project without executing its code.
+
+## Try it
+
+Install the published CLI with `pip install wirecheck`. To try the unreleased demo,
+run these commands from this checkout.
+
+```bash
+python -m pip install -e .
+wirecheck demo
+```
+
+The demo checks a sample checkout in a temporary Git repository. It catches a wrong keyword
+and a missing test, applies two example fixes, then checks the same report again. It leaves
+your files and Git index alone.
+
+In your own repository, run `wirecheck check` for local changes or `wirecheck check --staged`
+before committing. The staged check reads Python files, manifests and WireCheck settings
+from the Git index. A helper you forgot to stage cannot satisfy an import in the commit.
+
+## Example findings
 
 ```text
 $ wirecheck check
@@ -39,16 +57,8 @@ shop/service.py
 wirecheck: 6 errors, 1 warning, 1 info (2 files checked in 0.13s)
 ```
 
-Every finding carries the **ground truth** the agent was missing (the real name, the real
-signature, the file and line, the hub to register in), so the agent fixes it in one step.
-
-## Install
-
-```bash
-pip install wirecheck
-```
-
-Python 3.11+. No runtime dependencies.
+Exit code `0` means no finding reached the configured threshold. A blocking finding returns
+`1`. A usage or configuration error returns `2`.
 
 ## Use it with your agent
 
@@ -136,8 +146,7 @@ jobs:
 
 ### Checking what the agent *says* it did
 
-Code review checks the code. Nothing checks the agent's own summary, and that summary is what a
-person reads before they merge. `wirecheck check --report summary.md` (or `-` for stdin) reads the
+`wirecheck check --report summary.md` (or `-` for stdin) reads the
 report, pulls out the claims that can be checked without a model, and holds each one against the
 diff. In the Claude Code Stop hook this happens automatically: the hook reads the transcript, so it
 also knows whether a test command ran **after the last edit** and whether it passed.
@@ -146,7 +155,7 @@ also knows whether a test command ran **after the last edit** and whether it pas
 $ wirecheck check --transcript session.jsonl
 <agent report>
   <agent report>:5  WC602  error    report says "All tests pass." (tests pass), but the last test run after
-                                    the final edit failed: `pytest -q`
+                                    the final edit failed: `pytest`
       fix: Run the tests and report the real result.
   <agent report>:1  WC601  warning  report says "Extract `_set_defaults()` helper" (a symbol was changed), but
                                     `_set_defaults` appears in no added line of the change; the closest
@@ -154,7 +163,33 @@ $ wirecheck check --transcript session.jsonl
       fix: Do the work the report describes, or correct the report.
 ```
 
-It is language-neutral (it reads diff lines and paths), and it skips what is not a claim: unchecked
+### Read the evidence
+
+```bash
+wirecheck check --report summary.md --format json
+wirecheck check --transcript session.jsonl --format markdown
+```
+
+The text and Markdown reports show a verdict for each checkable statement. JSON includes
+a `claims` array with `claim.line`, `claim.text`, `claim.kind`, `status` and `evidence`.
+A report with no recognized claims produces an empty array. Ordinary code-only JSON
+keeps its original shape.
+
+| Verdict | How to read it | Default effect |
+| --- | --- | --- |
+| `backed` | Matching evidence appears in the change or test log | No finding |
+| `unknown` | Evidence is missing or inconclusive, such as a test run with no result | No finding |
+| `unbacked` | The expected evidence is absent, or tests preceded the last edit | WC601 warning |
+| `contradicted` | A test failed, no recognized test ran in the task, or an existing caller broke | WC602 error |
+
+A matching name in the diff does not prove the implementation works. A passing test
+summary only describes that run. Custom shell wrappers, edits made through the shell and
+test coverage outside the logged command can escape detection. Review `unknown` verdicts
+before relying on a summary. Use `--fail-on warning` to block on warnings too.
+
+### Evaluation of report claims
+
+The checker reads diff lines and paths across languages. It skips unchecked
 template boxes, plans, negations, problem sections, quotes and code. On 341 held-out agent PR
 descriptions it flagged 9 claims: 3 real mismatches, 0 true claims called false, 6 sentences it should
 not have read as claims (since fixed). The pre-registered precision target was **not** met; details
@@ -234,7 +269,7 @@ so a flag does not predict rejection: reviewers merged some of these mistakes. W
 were not hand-labelled. Full report: [bench/results](bench/results/README.md).
 
 **Adversarial suite.** An independent tester wrote 14 failing cases (5 false alarms on
-correct code, 9 misses); all are fixed and kept as regression tests among the 332 tests.
+correct code, 9 misses); all are fixed and kept as regression tests.
 
 **Speed.** 1,000-module repo, one changed file: 0.96 s cold, 0.54 s warm. Django's
 2,000-commit history mines in 0.19 s. The Azure SDK for Python (44,000 `.py` files) takes

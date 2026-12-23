@@ -118,7 +118,13 @@ One `ast` pass per file. Records:
 * Symbol table, class table with resolved inheritance inside the project, reverse
   references, importers.
 * A three-valued answer to "does `X` exist on `Y`": yes, no, or unknown.
-* JSON cache keyed by content hash.
+* JSON cache keyed by content hash, path, module name and test classification.
+* Staged checks read regular files listed by `git ls-files --stage` through batched
+  `git cat-file` requests. The index supplies Python source, config references, dependency
+  manifests and rule settings even for files outside a path filter. Python packages installed
+  in the running environment and Git's ignore rules still inform uncertain imports.
+* CLI and hook checks can skip building this index when the Git diff contains no Python
+  changes or deletions. Report verification still runs on the cross-language diff.
 
 ### C. Configuration (`config.py`)
 `[tool.wirecheck]` or `.wirecheck.toml`: source roots, extra entry points, rule selection
@@ -202,6 +208,22 @@ Each mined contract has `(value, support, confidence)` and is enforced only abov
 | WC506 docstring-drift | off | new public function without a docstring where the project documents |
 | WC507 type-hint-drift | off | new public function without annotations where the project annotates |
 
+**Claims (WC6xx)**
+
+`claims.py` extracts statements about changed files, names, tests, documentation and
+compatibility. The engine checks them against the diff, WC202/WC203 results and the last
+task of an optional Claude Code transcript. Tool results are matched by ID. A missing
+result or incomplete log leaves the test outcome unknown. A failed edit is discarded.
+With Git available, only the final diff supplies evidence for changed code.
+
+| Rule | Default | Fires when |
+| --- | --- | --- |
+| WC601 unbacked-claim | warning | the expected change is absent or the most recent test run predates an edit |
+| WC602 contradicted-claim | error | the report conflicts with a test result, a task with no recognized test run or a broken caller |
+
+`CheckResult.claim_verdicts` carries the evidence for each claim. Text, Markdown and
+JSON expose those verdicts independently of the findings that set the exit code.
+
 ### H. Reporters (`report.py`)
 `text` (grouped, each finding with its ground-truth fix), `json`, `sarif` 2.1.0 (GitHub
 code scanning), `github` (workflow annotations), `markdown` (PR comment), and the
@@ -217,7 +239,7 @@ token budget. Short and specific on purpose: accuracy falls as context grows (Ch
 repository code (HYDRA, arXiv 2602.11671).
 
 ### J. CLI (`cli.py`)
-`check`, `context`, `map`, `contracts`, `explain <rule>`, `install`, `hook`, `mcp`.
+`demo`, `check`, `context`, `map`, `contracts`, `explain <rule>`, `install`, `hook`, `mcp`.
 
 ### K. Integrations
 * **Claude Code**: `PostToolUse` hook after `Edit`/`Write` runs the fast per-file checks
