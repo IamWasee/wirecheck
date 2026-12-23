@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+- `wirecheck` with no arguments answers "the agent says done, can I trust it?" from the Claude Code logs on your
+  machine: how often a test passed, failed or never ran after the last code edit, and how often the agent looked
+  at its own diff, per model and effort. `wirecheck trust --days N` sets the period (default 30). Without logs it
+  still prints the help text.
+- `wirecheck install statusline` shows the same answer for the current session in Claude Code's status bar. It
+  makes a backup of `settings.json` and never replaces a status line you already have.
+- "Tests pass" claims: Node's `ℹ pass 14` lines count, and the Jest or Vitest total decides over an unrelated
+  `ERROR` in the output.
+
 ## 0.2.0
 - "Tests pass" claims are judged on how agents really run tests. Runs through the PowerShell tool,
   `cd app` + newline + `pytest`, `timeout`, `coverage run`, `dotnet test` and similar runners now count; a subagent,
