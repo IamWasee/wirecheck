@@ -37,3 +37,10 @@ result is then reported as **inconclusive on H1**, not as a pass.
 ## Labels
 Drafts by Claude for Naman: not independent. Every flagged claim is exported with its link for
 a blind independent re-label. Nothing is called validated before that.
+
+## Deviation, 2026-12-23 (before any v2 result was computed)
+`src/wirecheck/claims.py` changed after `6fafc70`: claim verdicts, then how test runs are read from
+a transcript. The plan said the file would not change until v2 was reported. The v2 run therefore uses
+the frozen checker from a checkout of `6fafc70`, and says nothing about later versions. The stored
+sample holds 156 pull requests, not 600, and none by Codex: the search ran out of candidates that
+passed the filters (counts in `bench/data/agent_prs_v2_stats.json`).
