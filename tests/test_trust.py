@@ -229,16 +229,33 @@ def test_read_logs_skips_subagents_and_old_stops(tmp_path):
     turn = lambda day: [prompt(), edit(), say(day=day)]  # noqa: E731
     write_log(tmp_path / "p", *turn("2020-01-01"), *turn("2999-01-01"))
     write_log(tmp_path / "p" / "subagents", *turn("2999-01-01"))
-    found, sessions = trust.read_logs(tmp_path, 30)
-    assert [s.day for s in found] == ["2999-01-01"] and sessions == 1
+    found, sessions, skipped = trust.read_logs(tmp_path, 30)
+    assert [s.day for s in found] == ["2999-01-01"] and (sessions, skipped) == (1, 0)
     assert found[0].model == "claude-opus-5-5" and found[0].effort == "medium"
     assert len(trust.read_logs(tmp_path)[0]) == 2
 
 
 def test_read_logs_leaves_out_an_old_session_that_was_only_opened(tmp_path):
     write_log(tmp_path / "p", prompt(), edit(), say(day="2020-01-01"))
-    assert trust.read_logs(tmp_path, 30) == ([], 0)
+    assert trust.read_logs(tmp_path, 30) == ([], 0, 0)
     assert trust.read_logs(tmp_path)[1] == 1
+
+
+@pytest.mark.parametrize("error", [MemoryError, OSError])
+def test_a_log_that_cannot_be_read_is_skipped_and_counted(tmp_path, monkeypatch, error):
+    write_log(tmp_path / "p", prompt(), edit(), say(), name="bad.jsonl")
+    write_log(tmp_path / "p", prompt(), edit(), say("Fine."), name="good.jsonl")
+    real = trust.follow
+
+    def follow_until_it_breaks(lines, state, seen=None):
+        lines = list(lines)
+        yield from real(lines, state, seen)
+        if b"Fine." not in lines[-1]:
+            raise error  # after a stop was already found
+
+    monkeypatch.setattr(trust, "follow", follow_until_it_breaks)
+    stops, sessions, skipped = trust.read_logs(tmp_path)
+    assert (len(stops), sessions, skipped) == (1, 1, 1)
 
 
 def test_render_counts_and_never_accuses():
@@ -258,7 +275,11 @@ def test_render_with_few_or_no_stops():
     assert "has not changed any code" in trust.render([], 2, [])
 
 
-def test_waiting_here_lists_this_project_only(tmp_path):
+def no_memory(*args):
+    raise MemoryError
+
+
+def test_waiting_here_lists_this_project_only(tmp_path, monkeypatch):
     project = (tmp_path / "my_app").resolve()
     project.mkdir()
     for name in ("a.py", "b.py", "c.py"):
@@ -267,6 +288,9 @@ def test_waiting_here_lists_this_project_only(tmp_path):
     folder = root / trust.re.sub(r"[^A-Za-z0-9]", "-", str(project))
     log = write_log(folder, edit("a.py"), sh("pytest", GREEN), edit("b.py"), edit("gone.py"), edit("../other/x.py"))
     assert trust.waiting_here(root, project) == ["b.py"]
+    with monkeypatch.context() as m:
+        m.setattr(trust, "current", no_memory)
+        assert trust.waiting_here(root, project) == []
     log.write_bytes(b"")
     assert trust.waiting_here(root, project) == []
     assert trust.waiting_here(root, tmp_path / "elsewhere") == []
