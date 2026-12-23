@@ -254,10 +254,9 @@ def co_change_missed(ctx: CheckContext) -> Iterator[Finding]:
     if history is None:
         return
     touched = ctx.touched_paths()
-    root = ctx.index.root
     for rule in history.missed_partners(touched, min_support=5, min_confidence=0.9):
         partner = rule.consequent
-        if partner in touched or not (root / partner).is_file() or rule.antecedent in ctx.changes.new_files:
+        if partner in touched or not ctx.index.has_file(partner) or rule.antecedent in ctx.changes.new_files:
             continue
         code = partner.endswith(".py")
         yield finding(

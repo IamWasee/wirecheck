@@ -256,18 +256,31 @@ def _apply(cfg: Config, data: dict) -> None:
         cfg.known_packages = {str(p) for p in data["known_packages"]}
 
 
-def load_config(root: Path) -> Config:
+def load_config(root: Path, *, staged: bool = False) -> Config:
     cfg = Config(root=root)
     dedicated = root / ".wirecheck.toml"
     pyproject = root / "pyproject.toml"
-    if dedicated.is_file():
+    texts: dict[str, str] = {}
+    if staged:
+        from .gitdiff import StagedTree
+
+        tree = StagedTree.load(root, dedicated.name, pyproject.name)
+        texts = tree.read([dedicated.name, pyproject.name])
+
+    def exists(path: Path) -> bool:
+        return path.name in texts if staged else path.is_file()
+
+    def read(path: Path) -> str:
+        return texts[path.name] if staged else path.read_text(encoding="utf-8-sig")
+
+    if exists(dedicated):
         try:
-            _apply(cfg, tomllib.loads(dedicated.read_text(encoding="utf-8")))
+            _apply(cfg, tomllib.loads(read(dedicated)))
         except (tomllib.TOMLDecodeError, ValueError, OSError) as exc:
             raise SystemExit(f"wirecheck: could not read configuration file {dedicated.name}: {exc}") from exc
-    elif pyproject.is_file():
+    elif exists(pyproject):
         try:
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            data = tomllib.loads(read(pyproject))
         except (tomllib.TOMLDecodeError, ValueError, OSError) as exc:
             # The project's own pyproject.toml is not ours to reject: warn and use the defaults.
             print(f"wirecheck: ignoring pyproject.toml, which is not valid TOML ({exc})", file=sys.stderr)

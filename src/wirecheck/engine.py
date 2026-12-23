@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +31,7 @@ class CheckResult:
     duration_s: float
     stats: dict = field(default_factory=dict)
     contracts: Conventions = field(default_factory=Conventions)
+    claim_verdicts: list[claims.Verdict] | None = None
 
     def failed(self, fail_on: Severity) -> bool:
         """True when any finding is at least as severe as `fail_on`."""
@@ -46,37 +46,12 @@ class CheckResult:
 
 def _project_root(root: Path) -> Path:
     root = Path(root).resolve()
-    if gitdiff.is_git_repo(root):
-        try:
-            return gitdiff.toplevel(root)
-        except gitdiff.GitError:
-            return root
-    return root
-
-
-def _touched_paths(root: Path, changes: ChangeSet, staged: bool) -> set[str]:
-    """Every path the change touches, of any file type (for co-change checks)."""
-    out = set(changes.changed_files) | set(changes.deleted_files)
-    if changes.base is None:
-        return out
-    args = ["git", "-C", str(root), "diff", "--name-only", "-z", "--no-renames"]
-    if staged:
-        args.append("--cached")
-    args.append(changes.base)
+    if (root / ".git").exists():
+        return root
     try:
-        listed = subprocess.run(args, capture_output=True, check=True, timeout=120).stdout
-        out |= {p.decode("utf-8", "surrogateescape") for p in listed.split(b"\0") if p}
-        if not staged:
-            untracked = subprocess.run(
-                ["git", "-C", str(root), "ls-files", "-z", "--others", "--exclude-standard"],
-                capture_output=True,
-                check=True,
-                timeout=120,
-            ).stdout
-            out |= {p.decode("utf-8", "surrogateescape") for p in untracked.split(b"\0") if p}
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return out
+        return gitdiff.toplevel(root)
+    except gitdiff.GitError:
+        return root
 
 
 def _collect(
@@ -88,77 +63,99 @@ def _collect(
         if missing:
             raise ValueError("--files: no such file: " + ", ".join(missing))
         return gitdiff.changes_for_files(root, files), False
-    if not gitdiff.is_git_repo(root):
+    if not (root / ".git").exists() and not gitdiff.is_git_repo(root):
+        if staged or base is not None:
+            raise ValueError("--staged and --base require a Git working tree")
         listed = [p for p in list_files(root, cfg) if p.endswith(".py")]
         if paths is not None:
             listed = [p for p in listed if any(p == q or p.startswith(q.rstrip("/") + "/") for q in paths)]
         return gitdiff.changes_for_files(root, listed), False
-    resolved = gitdiff.resolve_base(root, base)
-    return gitdiff.collect_changes(root, resolved, staged=staged, paths=paths), True
+    resolved = gitdiff.resolve_base(root, base) if base is not None else "HEAD"
+    return gitdiff.collect_at_root(root, resolved, staged=staged, paths=paths), True
 
 
-def _diff_files(root: Path, base: str | None, staged: bool) -> list[claims.FileDiff]:
-    """Added/removed lines of every file the change touches (any type), untracked files included."""
-    if base is None:
-        return []
-    args = ["diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0"] + (["--cached"] if staged else []) + [base]
+def _diff_evidence(root: Path, base: str | None, staged: bool) -> claims.Evidence:
+    """Treat unavailable evidence as unknown, including on the initial commit."""
+    ev = claims.Evidence()
     try:
-        files = claims.parse_unified_diff(gitdiff._git(root, *args).decode("utf-8", "replace"))
+        args = [
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--no-relative",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "-U0",
+        ]
+        if staged:
+            args.append("--cached")
+        args.extend((base or gitdiff._empty_tree_id(root), "--"))
+        ev.files = claims.parse_unified_diff(gitdiff._git(root, *args).decode("utf-8", "replace"))
         if not staged:
             untracked = gitdiff._git(root, "ls-files", "-z", "--others", "--exclude-standard")
-            for raw in untracked.split(b"\0"):
+            for raw in filter(None, untracked.split(b"\0")):
                 rel = raw.decode("utf-8", "surrogateescape")
                 path = root / rel
-                if not rel or not path.is_file() or path.stat().st_size > 1_000_000:
+                if path.is_symlink() or not path.is_file():
                     continue
-                text = path.read_bytes().decode("utf-8", "replace")
-                files.append(claims.FileDiff(path=rel, status="added", added=text.splitlines()))
+                if path.stat().st_size > 1_000_000:
+                    ev.files.append(claims.FileDiff(path=rel, status="added"))
+                    ev.truncated = True
+                    continue
+                data = path.read_bytes()
+                text = "" if b"\x00" in data[:8000] else data.decode("utf-8-sig", "replace")
+                ev.files.append(claims.FileDiff(path=rel, status="added", added=text.splitlines()))
     except (gitdiff.GitError, OSError):
-        return []
-    return files
+        ev.truncated = True
+    return ev
 
 
-def _claim_findings(
+def _check_claims(
     root: Path,
     cfg: Config,
-    base: str | None,
-    staged: bool,
+    changes: ChangeSet,
+    has_git: bool,
     findings: list[Finding],
     report: str | None,
     transcript: str | Path | None,
     rules: set[str] | None,
-) -> list[Finding]:
+    report_path: str | Path | None,
+) -> list[claims.Verdict] | None:
     wanted = [
         r for r in (claims.UNBACKED, claims.CONTRADICTED) if cfg.rule_enabled(r) and (rules is None or r in rules)
     ]
     if not wanted:
-        return []
-    ev = claims.Evidence(
-        files=_diff_files(root, base, staged),
-        broken_callers=[f for f in findings if f.rule in ("WC202", "WC203")],
-    )
+        return None
+    ev = _diff_evidence(root, changes.base, changes.staged) if has_git else claims.Evidence(truncated=True)
+    ev.broken_callers = [f for f in findings if f.rule in ("WC202", "WC203")]
     if transcript is not None:
         try:
-            final, edits, runs = claims.read_transcript(transcript)
-        except OSError:
-            final, edits, runs = "", [], None
+            final, edits, ev.test_runs = claims.read_transcript(transcript)
+        except OSError as exc:
+            raise ValueError(f"cannot read transcript {transcript}: {exc}") from exc
         if report is None:
             report = final
-        ev.test_runs = runs
-        for e in edits:
-            p = Path(e.path)
-            if p.is_absolute() and p.is_relative_to(root):
-                e.path = p.relative_to(root).as_posix()
-            ev.files.append(e)
+        # An attempted edit can have failed, been reverted, or never been staged.
+        # Prefer the actual diff whenever it is available.
+        if not has_git:
+            ev.files.extend(edits)
+    # Neither the report nor the log containing it may supply evidence for its claims.
+    ignored = {Path(p).resolve() for p in (transcript, report_path) if p is not None}
     if report:
-        # A report saved inside the repository is not evidence for itself.
-        ev.files = [f for f in ev.files if "\n".join(f.added).strip() != report.strip()]
-    _, out = claims.check_report(report or "", ev)
-    out = [f for f in out if f.rule in wanted]
-    for f in out:
-        if f.rule in cfg.severity:
-            f.severity = cfg.severity[f.rule]
-    return out
+        ev.files = [
+            f
+            for f in ev.files
+            if (not ignored or (root / f.path).resolve() not in ignored)
+            and "\n".join(f.added).strip() != report.strip()
+        ]
+    verdicts, issues = claims.check_report(report or "", ev)
+    for f in issues:
+        if f.rule in wanted:
+            f.severity = cfg.severity.get(f.rule, f.severity)
+            findings.append(f)
+    return verdicts
 
 
 def missing_files(root: Path, files: list[str]) -> list[str]:
@@ -214,34 +211,51 @@ def run_check(
     use_cache: bool = True,
     report: str | None = None,
     transcript: str | Path | None = None,
+    include_contracts: bool = True,
+    report_path: str | Path | None = None,
 ) -> CheckResult:
     """Judge the change in `root` (working tree vs `base`, the index, or explicit files).
 
     With `report` (the agent's own summary) or `transcript` (a Claude Code JSONL transcript,
     whose final message is the report), the claims in the report are checked too (WC6xx).
+    Set include_contracts=False to skip mining on a clean or non-Python diff.
     """
     started = time.perf_counter()
     root = _project_root(root)
-    cfg = config or load_config(root)
+    if files is not None and (staged or base is not None or paths is not None):
+        raise ValueError("--files cannot be combined with --staged, --base or path filters")
+    cfg = config or load_config(root, staged=staged)
     changes, has_git = _collect(root, cfg, base, staged, paths, files)
-    overrides = {p: src for p, src in changes.current_sources.items() if src is not None} if staged else {}
-    index = build_index(root, cfg, overrides=overrides or None, use_cache=use_cache)
+    # CLI and hooks don't consume the contract map. No Python diff means no code rules to run.
+    if not include_contracts and not changes.added_lines and not changes.deleted_files:
+        result = CheckResult(root, changes.base, [], [], 0.0)
+        if report is not None or transcript is not None:
+            result.claim_verdicts = _check_claims(
+                root, cfg, changes, has_git, result.findings, report, transcript, rules, report_path
+            )
+        result.duration_s = round(time.perf_counter() - started, 4)
+        return result
+    tree = gitdiff.StagedTree.load(root) if staged else None
+    index = build_index(root, cfg, staged_tree=tree, use_cache=use_cache)
     changed = set(changes.changed_files)
     contracts = mine(index, exclude_paths=changed)
     ctx = CheckContext(
         index=index,
         changes=changes,
         contracts=contracts,
-        deps=DependencyOracle(root, index.top_packages, cfg.known_packages, manifest_dirs=index.manifests),
+        deps=DependencyOracle(
+            root, index.top_packages, cfg.known_packages, manifest_dirs=index.manifests, staged_tree=tree
+        ),
         base_modules=build_base_modules(index, changes),
         hubs=find_hubs(index, set(changes.new_files)),
         history_loader=_history_loader(root, use_cache) if has_git else None,
-        touched=_touched_paths(root, changes, staged) if has_git else None,
+        touched=changes.touched if has_git else None,
     )
     contracts.hubs = ctx.hubs
     findings = run_checks(ctx, rules) if changed or changes.deleted_files else []
+    verdicts = None
     if report is not None or transcript is not None:
-        findings += _claim_findings(root, cfg, changes.base, staged, findings, report, transcript, rules)
+        verdicts = _check_claims(root, cfg, changes, has_git, findings, report, transcript, rules, report_path)
     index.save_cache()
     stats = dict(index.stats)
     stats.update({"changed_files": len(changed), "deleted_files": len(changes.deleted_files)})
@@ -253,4 +267,5 @@ def run_check(
         duration_s=round(time.perf_counter() - started, 4),
         stats=stats,
         contracts=contracts,
+        claim_verdicts=verdicts,
     )

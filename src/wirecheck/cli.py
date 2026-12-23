@@ -39,11 +39,11 @@ def _root(arg: str | None) -> Path:
     return find_repo_root(p)
 
 
-def _load_config(root: Path):
+def _load_config(root: Path, *, staged: bool = False):
     from .config import load_config
 
     try:
-        return load_config(root)
+        return load_config(root, staged=staged)
     except SystemExit as exc:  # load_config reports bad TOML this way
         raise UsageError(str(exc).removeprefix("wirecheck: ")) from exc
 
@@ -91,11 +91,15 @@ def cmd_check(args: argparse.Namespace) -> int:
     from . import engine, report
 
     root = _root(args.root)
-    cfg = _load_config(root)
-    fail_on = args.fail_on or str(cfg.fail_on)
     if args.staged and args.base:
         raise UsageError("--staged and --base cannot be used together")
+    if args.files and (args.staged or args.paths or args.base):
+        raise UsageError("--files cannot be combined with --staged, --base or path filters")
+    if args.transcript and not Path(args.transcript).is_file():
+        raise UsageError(f"--transcript: no such file: {args.transcript}")
     try:
+        cfg = _load_config(root, staged=args.staged)
+        fail_on = args.fail_on or str(cfg.fail_on)
         result = engine.run_check(
             root,
             args.base,
@@ -105,7 +109,9 @@ def cmd_check(args: argparse.Namespace) -> int:
             config=cfg,
             use_cache=not args.no_cache,
             report=_read_report(args.report),
+            report_path=args.report if args.report != "-" else None,
             transcript=args.transcript,
+            include_contracts=False,
         )
     except ValueError as exc:
         raise UsageError(str(exc)) from exc
@@ -123,6 +129,16 @@ def cmd_check(args: argparse.Namespace) -> int:
         text = report.render(result, args.format, color=args.format == "text" and _use_color(args, sys.stdout))
         sys.stdout.write(text)
     return EXIT_FINDINGS if failed(result, fail_on) else EXIT_OK
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    from . import demo, gitdiff
+
+    try:
+        sys.stdout.write(demo.run(color=_use_color(args, sys.stdout)))
+    except (ValueError, gitdiff.GitError) as exc:
+        raise UsageError(str(exc)) from exc
+    return EXIT_OK
 
 
 def cmd_context(args: argparse.Namespace) -> int:
@@ -271,6 +287,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_root(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--root", help="repository root (default: the git top level of the current directory)")
+
+    d = sub.add_parser("demo", help="watch a broken change get caught, fixed and checked again")
+    d.set_defaults(func=cmd_demo, color=None)
 
     c = sub.add_parser("check", help="check a change against the project's contracts")
     c.add_argument("paths", nargs="*", help="only check these repo-relative paths")

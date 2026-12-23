@@ -9,7 +9,9 @@ object is duck-typed (``root``, ``base``, ``findings``, ``files_checked``,
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -103,6 +105,14 @@ def _relpath(path: str, root: Any) -> str:
     return p
 
 
+def _claim_summary(verdicts: list) -> str:
+    counts = Counter(v.status for v in verdicts)
+    if not counts:
+        return "Report claims: no checkable statements found"
+    statuses = ("backed", "unbacked", "contradicted", "unknown")
+    return "Report claims: " + ", ".join(f"{counts[s]} {s}" for s in statuses if counts[s])
+
+
 # --------------------------------------------------------------------- text
 def render_text(result: Any, color: bool = False) -> str:
     def paint(text: str, style: str) -> str:
@@ -123,6 +133,18 @@ def render_text(result: Any, color: bool = False) -> str:
                 lines.append(paint(f"      fix: {hint_lines[0]}", "dim"))
                 lines.extend(paint(f"           {h}", "dim") for h in hint_lines[1:])
         lines.append("")
+    verdicts = getattr(result, "claim_verdicts", None)
+    if verdicts is not None:
+        lines.append(paint(_claim_summary(verdicts), "bold"))
+        # Failures already have a full finding above. Explain the other statuses too.
+        visible = [v for v in verdicts if v.status in ("unknown", "backed")]
+        for v in visible[:10]:
+            label = paint(v.status, "green" if v.status == "backed" else "dim")
+            lines.append(f"  line {v.claim.line}  {label}  {v.claim.text[:100]}")
+            lines.append(f"      {v.evidence}")
+        if len(visible) > 10:
+            lines.append(f"  ... {len(visible) - 10} more. Use --format json for all verdicts.")
+        lines.append("")
     summary = summary_line(result)
     c = counts_of(result)
     if c["error"]:
@@ -138,7 +160,7 @@ def render_text(result: Any, color: bool = False) -> str:
 # --------------------------------------------------------------------- json
 def to_json_obj(result: Any) -> dict:
     root = getattr(result, "root", None)
-    return {
+    data = {
         "version": JSON_SCHEMA_VERSION,
         "tool": {"name": TOOL_NAME, "version": __version__},
         "root": str(root) if root is not None else None,
@@ -150,6 +172,10 @@ def to_json_obj(result: Any) -> dict:
             {**f.to_dict(), "severity": _severity(f).value, "path": _relpath(f.path, root)} for f in _findings(result)
         ],
     }
+    verdicts = getattr(result, "claim_verdicts", None)
+    if verdicts is not None:
+        data["claims"] = [asdict(v) for v in verdicts]
+    return data
 
 
 def render_json(result: Any) -> str:
@@ -270,6 +296,14 @@ def render_markdown(result: Any, max_rows: int = 50) -> str:
     findings = _findings(result)
     root = getattr(result, "root", None)
     out = ["## wirecheck", ""]
+    verdicts = getattr(result, "claim_verdicts", None)
+    if verdicts is not None:
+        out.extend([_claim_summary(verdicts), ""])
+        if verdicts:
+            out.extend(["| Line | Verdict | Claim | Evidence |", "| --- | --- | --- | --- |"])
+            for v in verdicts[:max_rows]:
+                out.append(f"| {v.claim.line} | {v.status} | {_md_cell(v.claim.text[:100])} | {_md_cell(v.evidence)} |")
+            out.append("")
     if not findings:
         out.append(f"No findings. {summary_line(result).removeprefix('wirecheck: ')}")
         return "\n".join(out) + "\n"

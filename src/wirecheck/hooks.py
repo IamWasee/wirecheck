@@ -125,6 +125,7 @@ def claude_stop(payload: dict) -> dict | None:
     message = payload.get("last_assistant_message")
     result = engine.run_check(
         root,
+        include_contracts=False,
         report=message if isinstance(message, str) else None,
         transcript=transcript if transcript and Path(transcript).is_file() else None,
     )
@@ -174,7 +175,7 @@ def claude_post_tool(payload: dict) -> dict | None:
     rel = target.relative_to(root).as_posix()
     from . import engine, report
 
-    result = engine.run_check(root, paths=[rel], rules=set(engine.FAST_RULES))
+    result = engine.run_check(root, paths=[rel], rules=set(engine.FAST_RULES), include_contracts=False)
     return report.claude_post_tool_payload(result)
 
 

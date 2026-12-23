@@ -175,7 +175,7 @@ def tool_check(args: dict) -> str:
     summary = args.get("report")
     if summary is not None and not isinstance(summary, str):
         raise ToolError("`report` must be a string")
-    result = engine.run_check(_root(args), base, paths=paths or None, report=summary)
+    result = engine.run_check(_root(args), base, paths=paths or None, report=summary, include_contracts=False)
     return report.render(result, "text")
 
 

@@ -16,7 +16,9 @@ import sys
 import tomllib
 from dataclasses import dataclass, field
 from functools import cached_property
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+from .gitdiff import StagedTree
 
 # import name -> distribution names that provide it (only where they differ).
 IMPORT_ALIASES: dict[str, set[str]] = {
@@ -127,12 +129,41 @@ def _walk_dep_tables(obj: object) -> set[str]:
     return out
 
 
+_MANIFEST_PATTERNS = (
+    "pyproject.toml",
+    "setup.cfg",
+    "setup.py",
+    "Pipfile",
+    "environment.yml",
+    "environment.yaml",
+    "*requirements*.txt",
+    "*requirements*.in",
+    "requirements*.lock",
+    "requirements/*.txt",
+    "requirements/*.in",
+    "custom_components/*/manifest.json",
+    "manifest.json",
+)
+
+
+def _manifest_files(root: Path) -> dict[str, str]:
+    texts = {}
+    for pattern in _MANIFEST_PATTERNS:
+        for path in root.glob(pattern):
+            with contextlib.suppress(OSError):
+                texts[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8-sig", errors="replace")
+    return texts
+
+
 def declared_distributions(root: Path) -> set[str]:
+    return _parse_manifests(_manifest_files(root))
+
+
+def _parse_manifests(files: dict[str, str]) -> set[str]:
     names: set[str] = set()
-    pyproject = root / "pyproject.toml"
-    if pyproject.is_file():
+    if "pyproject.toml" in files:
         try:
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+            data = tomllib.loads(files["pyproject.toml"])
         except (tomllib.TOMLDecodeError, OSError):
             data = {}
         project = data.get("project", {})
@@ -153,53 +184,38 @@ def declared_distributions(root: Path) -> set[str]:
         names |= _walk_dep_tables(uv)
         build = data.get("build-system", {}).get("requires", [])
         names |= _walk_dep_tables(build)
-    for req in (
-        list(root.glob("requirements*.txt"))
-        + list(root.glob("requirements/*.txt"))
-        + list(root.glob("*requirements*.txt"))
-        + list(root.glob("*requirements*.in"))
-        + list(root.glob("requirements/*.in"))
-        + list(root.glob("requirements*.lock"))  # `uv pip compile` / rye lock files
-    ):
-        with contextlib.suppress(OSError):
-            names |= _names_from_requirements(req.read_text(encoding="utf-8", errors="replace").splitlines())
-    setup_cfg = root / "setup.cfg"
-    if setup_cfg.is_file():
-        text = setup_cfg.read_text(encoding="utf-8", errors="replace")
+    for path, text in files.items():
+        if path.endswith((".txt", ".in", ".lock")):
+            names |= _names_from_requirements(text.splitlines())
+    if "setup.cfg" in files:
+        text = files["setup.cfg"]
         block = re.findall(r"(?:install_requires|tests_require)\s*=\s*\n((?:[ \t]+.+\n?)+)", text)
         for b in block:
             names |= _names_from_requirements(b.splitlines())
         for b in re.findall(r"\[options\.extras_require\]\n((?:.+\n?)+?)(?:\n\[|\Z)", text):
             names |= _names_from_requirements([ln.split("=", 1)[-1] for ln in b.splitlines()])
-    setup_py = root / "setup.py"
-    if setup_py.is_file():
-        text = setup_py.read_text(encoding="utf-8", errors="replace")
+    if "setup.py" in files:
+        text = files["setup.py"]
         for m in re.finditer(r"(?:install_requires|extras_require|tests_require)\s*=", text):
             chunk = text[m.end() : m.end() + 3000]
             names |= _names_from_requirements(re.findall(r"['\"]([^'\"]+)['\"]", chunk))
-    pipfile = root / "Pipfile"
-    if pipfile.is_file():
+    if "Pipfile" in files:
         try:
-            data = tomllib.loads(pipfile.read_text(encoding="utf-8"))
+            data = tomllib.loads(files["Pipfile"])
             for key in ("packages", "dev-packages"):
                 names |= {normalise(k) for k in data.get(key, {})}
         except (tomllib.TOMLDecodeError, OSError):
             pass
     for env in ("environment.yml", "environment.yaml"):
-        p = root / env
-        if p.is_file():
-            lines = [ln.strip().lstrip("-").strip() for ln in p.read_text(encoding="utf-8").splitlines()]
+        if env in files:
+            lines = [ln.strip().lstrip("-").strip() for ln in files[env].splitlines()]
             names |= _names_from_requirements([ln.split("=")[0] for ln in lines if ln and ":" not in ln])
-    names |= _home_assistant_requirements(root)
-    return names
-
-
-def _home_assistant_requirements(root: Path) -> set[str]:
-    """Home Assistant integrations declare their libraries in `custom_components/*/manifest.json`."""
-    names: set[str] = set()
-    for manifest in list(root.glob("custom_components/*/manifest.json")) + list(root.glob("manifest.json")):
+    # Home Assistant integrations declare libraries in custom_components/*/manifest.json.
+    for path, text in files.items():
+        if not path.endswith("manifest.json"):
+            continue
         try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
+            data = json.loads(text)
         except (OSError, ValueError):
             continue
         reqs = data.get("requirements") if isinstance(data, dict) else None
@@ -216,23 +232,48 @@ class DependencyOracle:
     _external_cache: dict[str, bool] = field(default_factory=dict, repr=False)
     manifest_dirs: list[str] = field(default_factory=list)  # repo-relative dirs with manifests (monorepos)
 
+    staged_tree: StagedTree | None = None
+
+    @cached_property
+    def _manifests(self) -> list[dict[str, str]]:
+        dirs = {".", *self.manifest_dirs}
+        if self.staged_tree is None:
+            return [_manifest_files(self.root / d) for d in sorted(dirs)]
+        # Match relative to each package root, including nested requirements/ files.
+        selected: dict[str, tuple[str, str]] = {}
+        for rel in self.staged_tree.blobs:
+            if not rel.endswith(
+                (".toml", ".cfg", ".txt", ".in", ".lock", ".json", ".yml", ".yaml", "setup.py", "Pipfile")
+            ):
+                continue
+            path = PurePosixPath(rel)
+            for pattern in _MANIFEST_PATTERNS:
+                if path.match(pattern):
+                    parent = str(path.parents[pattern.count("/")])
+                    if parent in dirs:
+                        selected[rel] = (parent, path.relative_to(parent).as_posix())
+                        break
+        groups: dict[str, dict[str, str]] = {}
+        for rel, text in self.staged_tree.read(selected).items():
+            parent, name = selected[rel]
+            groups.setdefault(parent, {})[name] = text
+        return list(groups.values())
+
     @cached_property
     def declared(self) -> set[str]:
-        names = declared_distributions(self.root)
-        for d in self.manifest_dirs:
-            if d not in ("", "."):
-                with contextlib.suppress(OSError, ValueError):
-                    names |= declared_distributions(self.root / d)
+        names = set()
+        for files in self._manifests:
+            with contextlib.suppress(ValueError):
+                names |= _parse_manifests(files)
         return names
 
     @cached_property
     def own_distributions(self) -> set[str]:
         """Names this repository itself publishes (`[project] name`, Poetry `name`)."""
         out: set[str] = set()
-        for d in ["."] + list(self.manifest_dirs):
-            p = self.root / d / "pyproject.toml"
-            with contextlib.suppress(OSError, ValueError, tomllib.TOMLDecodeError):
-                data = tomllib.loads(p.read_text(encoding="utf-8"))
+        for files in self._manifests:
+            with contextlib.suppress(ValueError):
+                data = tomllib.loads(files.get("pyproject.toml", ""))
                 for name in (data.get("project", {}).get("name"), data.get("tool", {}).get("poetry", {}).get("name")):
                     if isinstance(name, str):
                         out.add(normalise(name))

@@ -130,7 +130,7 @@ def unknowable_module(ctx: CheckContext, dotted: str) -> bool:
     if files_for_module(ctx, dotted):
         return True  # the file exists under a source root we did not detect (monorepos)
     paths = _candidate_paths(ctx, dotted)
-    if any((ctx.index.root / p).exists() for p in paths):
+    if any(ctx.index.has_file(p) for p in paths):
         return True  # on disk but not indexed (excluded, too large, untracked by choice)
     return ctx.index.is_ignored(paths)  # generated code such as protobuf or schema classes
 

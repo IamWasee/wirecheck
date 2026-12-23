@@ -119,3 +119,90 @@ def test_missing_files_are_named(tmp_path):
     assert missing_files(tmp_path, ["a.py", str(tmp_path / "a.py"), "no/such.py"]) == ["no/such.py"]
     with pytest.raises(ValueError, match="no/such.py"):
         run_check(tmp_path, files=["no/such.py"], use_cache=False)
+
+
+def test_unstaged_definition_cannot_rescue_a_staged_import(repo):
+    repo.write({"app/api.py": "from app.core import missing\n"})
+    repo.git("add", "app/api.py")
+    repo.write({"app/core.py": "missing = 1\n"})
+    assert "WC101" in repo.rules(staged=True)
+    assert "WC101" not in repo.rules()
+
+
+def test_untracked_module_cannot_rescue_a_staged_import(repo):
+    repo.write({"app/api.py": "from app.extra import helper\n"})
+    repo.git("add", "app/api.py")
+    repo.write({"app/extra.py": "helper = 1\n"})
+    assert "WC101" in repo.rules(staged=True)
+    repo.git("add", "app/extra.py")
+    repo.delete("app/extra.py")
+    assert "WC101" not in repo.rules(staged=True, paths=["app/api.py"])
+
+
+def test_unstaged_breakage_cannot_block_a_valid_commit(repo):
+    repo.write({"app/api.py": "from app.core import real\nreal(2)\n"})
+    repo.git("add", "app/api.py")
+    repo.write({"app/core.py": "def real(x, y):\n    return x + y\n"})
+    assert "WC201" not in repo.rules(staged=True)
+    assert "WC201" in repo.rules()
+
+
+def test_staged_config_and_dependencies_match_the_commit(repo):
+    repo.write({"app/api.py": "import never_installed_wirecheck_sample\n"})
+    repo.git("add", "app/api.py")
+    repo.write({"requirements.txt": "never-installed-wirecheck-sample\n", ".wirecheck.toml": 'disable = ["WC102"]\n'})
+    assert "WC102" in repo.rules(staged=True)
+    repo.git("add", "requirements.txt")
+    repo.delete("requirements.txt")
+    assert "WC102" not in repo.rules(staged=True)
+
+
+def test_staged_config_survives_an_unstaged_edit(repo):
+    repo.write({"app/api.py": "from app.core import missing\n", ".wirecheck.toml": 'disable = ["WC101"]\n'})
+    repo.git("add", "-A")
+    repo.write({".wirecheck.toml": "disable = []\n"})
+    assert "WC101" not in repo.rules(staged=True)
+    assert "WC101" in repo.rules()
+
+
+def test_staged_deletion_stays_deleted_when_recreated_locally(repo):
+    repo.git("rm", "--cached", "app/core.py")
+    repo.write({"app/api.py": "from app.core import real\nreal(3)\n"})
+    repo.git("add", "app/api.py")
+    assert set(repo.rules(staged=True)) & {"WC101", "WC203"}
+
+
+def test_no_code_change_skips_parsing_but_still_checks_the_report(repo, monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("no Python diff to index")
+
+    monkeypatch.setattr("wirecheck.engine.build_index", unexpected)
+    assert not repo.check(include_contracts=False).findings
+    repo.write({"README.md": "How to run the project.\n"})
+    res = repo.check(report="Updated the README. Added tests.", include_contracts=False)
+    assert [v.status for v in res.claim_verdicts] == ["backed", "unbacked"]
+    assert [f.rule for f in res.findings] == ["WC601"]
+
+
+def test_test_classification_is_part_of_the_cache_key(repo):
+    repo.write({"app/api.py": "import os\nif os.environ.get('PYTEST_CURRENT_TEST'):\n    print(1)\n"})
+    before = repo.check(use_cache=True)
+    assert findings_for(before, "WC404")
+    cfg = repo.config()
+    cfg.test_globs.append("app/api.py")
+    after = repo.check(use_cache=True, config=cfg)
+    assert not findings_for(after, "WC404")
+    assert after.stats["cache_hits"] >= 2
+
+
+def test_staged_manifest_in_nested_project(repo):
+    repo.write(
+        {
+            "libs/p/pyproject.toml": '[project]\nname="p"\ndependencies=["fake-wirecheck-lib"]\n',
+            "app/api.py": "import fake_wirecheck_lib\n",
+        }
+    )
+    repo.git("add", "-A")
+    repo.delete("libs/p/pyproject.toml")
+    assert "WC102" not in repo.rules(staged=True)
+    assert "WC102" in repo.rules()

@@ -295,3 +295,131 @@ def test_a_report_file_inside_the_repo_is_not_its_own_evidence(tmp_path):
     text = "- Added `make_widget`\n"
     repo.write({"a.py": "x = 2\n", "report.md": text})
     assert len(findings_for(repo.check(report=text), "WC601")) == 1
+
+
+def _test_result(tmp_path, command, output):
+    t = _transcript(
+        tmp_path,
+        _user("check"),
+        _tool("t", "Bash", {"command": command}),
+        _result("t", output),
+        _say("All tests pass."),
+    )
+    report, _, runs = C.read_transcript(t)
+    return C.check_report(report, ev(test_runs=runs))[0][0].status
+
+
+def test_zero_failures_are_not_failures(tmp_path):
+    assert _test_result(tmp_path, "cargo test", "test result: ok. 9 passed; 0 failed; 0 ignored") == "backed"
+    assert _test_result(tmp_path, "npm test", "Tests: 0 failed, 13 passed, 13 total") == "backed"
+    assert _test_result(tmp_path, "pytest", "10 failed, 1 passed") == "contradicted"
+
+
+def test_mentioning_a_runner_does_not_run_it(tmp_path):
+    for cmd in ("echo pytest", "cat pytest.ini", "pip install pytest", "pytest --version", "pytest --collect-only"):
+        assert _test_result(tmp_path, cmd, "pytest 8.1") != "backed", cmd
+
+
+def test_wrapper_and_color_output(tmp_path):
+    assert _test_result(tmp_path, "cd api && uv run pytest -q", "3 passed") == "backed"
+    assert _test_result(tmp_path, "python -m pytest -q | tail", "\x1b[31m2 failed\x1b[0m") == "contradicted"
+
+
+def test_missing_result_is_not_a_failure(tmp_path):
+    t = _transcript(tmp_path, _user("check"), _tool("t", "Bash", {"command": "pytest"}), _say("All tests pass."))
+    report, _, runs = C.read_transcript(t)
+    verdicts, findings = C.check_report(report, ev(test_runs=runs))
+    assert verdicts[0].status == "unknown" and not findings
+
+
+def test_first_commit_counts_test_files(tmp_path):
+    repo = Repo(tmp_path / "fresh").write({"tests/test_first.py": "def test_first():\n    assert 1\n"})
+    assert "WC601" not in repo.rules(report="Added tests.")
+    repo.git("add", "-A")
+    assert "WC601" not in repo.rules(report="Added tests.", staged=True)
+
+
+def test_failed_edit_does_not_prove_a_claim_or_invalidate_tests(tmp_path):
+    t = _transcript(
+        tmp_path,
+        _user("check"),
+        _tool("t", "Bash", {"command": "pytest"}),
+        _result("t", "1 passed"),
+        _tool("bad", "Write", {"file_path": "tests/test_ghost.py", "content": "def test_ghost(): pass"}),
+        _result("bad", "permission denied", error=True),
+        _say("Added tests. All tests pass."),
+    )
+    report, edits, runs = C.read_transcript(t)
+    assert not edits
+    assert [v.status for v in C.check_report(report, ev(*edits, test_runs=runs))[0]] == ["unbacked", "backed"]
+
+
+def test_attempted_or_reverted_edits_cannot_back_the_final_diff(tmp_path):
+    repo = Repo(tmp_path / "r").write({"app.py": "pass\n"}).commit()
+    transcript = _transcript(
+        repo.root,
+        _user("add it"),
+        _tool("id", "Write", {"file_path": "app.py", "content": "def vanished(): pass"}),
+        _result("id", "Done"),
+        _say("Added `vanished`."),
+    )
+    res = repo.check(transcript=transcript)
+    assert [f.rule for f in res.findings] == ["WC601"]
+
+
+def test_bad_transcript_lines_do_not_supply_negative_evidence(tmp_path):
+    transcript = tmp_path / "partial.jsonl"
+    transcript.write_text(json.dumps(_user("run tests")) + "\n{bad\n" + json.dumps(_say("All tests pass.")))
+    report, _, runs = C.read_transcript(transcript)
+    assert C.check_report(report, ev(test_runs=runs))[0][0].status == "unknown"
+
+
+def test_no_tests_collected_is_inconclusive(tmp_path):
+    assert _test_result(tmp_path, "pytest -q", "no tests ran in 0.03s") == "unknown"
+
+
+def test_report_without_a_diff_does_not_accuse_the_agent(tmp_path):
+    from wirecheck.engine import run_check
+
+    res = run_check(tmp_path, files=[], report="Added tests.", use_cache=False)
+    assert not res.findings and res.claim_verdicts[0].status == "unknown"
+
+
+def test_partial_diff_is_not_negative_evidence(tmp_path, monkeypatch):
+    from wirecheck import gitdiff
+    from wirecheck.engine import _diff_evidence
+
+    def failed(*args, **kwargs):
+        raise gitdiff.GitError("no patch")
+
+    monkeypatch.setattr(gitdiff, "_git", failed)
+    verdicts, findings = C.check_report("Added tests.", _diff_evidence(tmp_path, "HEAD", False))
+    assert not findings and verdicts[0].status == "unknown"
+
+
+def test_unrecognized_output_does_not_back_a_passing_claim(tmp_path):
+    assert _test_result(tmp_path, "pytest | tail", "loading plugins...") == "unknown"
+    assert _test_result(tmp_path, r".venv\Scripts\python.exe -m pytest", "4 passed") == "backed"
+
+
+def test_claim_output_omits_command_arguments_and_environment(tmp_path):
+    command = "API_KEY=do-not-display uv run pytest -q --token=also-private"
+    transcript = _transcript(
+        tmp_path,
+        _user("test"),
+        _tool("t", "Bash", {"command": command}),
+        _result("t", "2 passed"),
+        _say("All tests pass."),
+    )
+    _, _, runs = C.read_transcript(transcript)
+    assert runs == [C.TestRun("pytest", True, True)]
+
+
+def test_an_empty_test_file_is_inconclusive():
+    evidence = ev(C.FileDiff("tests/test_example.py", status="added"))
+    verdicts, findings = C.check_report("Added tests.", evidence)
+    assert not findings and verdicts[0].status == "unknown"
+
+
+def test_negated_compatibility_does_not_claim_compatibility():
+    assert kinds("This change is not backward-compatible.") == []

@@ -203,3 +203,47 @@ def test_budget_must_be_positive(project, capsys):
     assert cli.main(["map", "--root", str(project), "--budget", "0"]) == 2
     assert cli.main(["context", "fix it", "--root", str(project), "--budget", "-1"]) == 2
     assert "at least 1" in capsys.readouterr().err
+
+
+def test_demo_shows_a_real_failure_then_rechecks_without_touching_cwd(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
+        monkeypatch.delenv(name, raising=False)
+    assert cli.main(["demo"]) == 0
+    before, after = capsys.readouterr().out.split("2. Use express=True")
+    assert "WC201" in before and "WC601" in before and "shipping.py:1" in before
+    assert "Report claims: 2 backed" in after and "no findings" in after
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_missing_transcript_and_conflicting_inputs_exit_2(project, capsys):
+    args = ["check", "--root", str(project)]
+    assert cli.main([*args, "--transcript", str(project / "missing.log")]) == 2
+    assert "no such file" in capsys.readouterr().err
+    assert cli.main([*args, "--staged", "--files", "app/a.py"]) == 2
+
+
+def test_claim_verdicts_are_visible_and_do_not_change_exit_status(project, capsys):
+    (project / "app" / "__main__.py").write_text("from app.a import run\nrun(1)\n")
+    summary = project / "summary.md"
+    summary.write_text("Added `run` in checkout.\nAll tests pass.\nAdded tests.\n")
+    args = ["check", "--root", str(project), "--report", str(summary)]
+    assert cli.main([*args, "--format", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [v["status"] for v in data["claims"]] == ["backed", "unknown", "unbacked"]
+    assert data["claims"][1]["claim"]["line"] == 2
+    assert "no transcript" in data["claims"][1]["evidence"]
+    assert [f["rule"] for f in data["findings"]] == ["WC601"]
+    assert cli.main([*args, "--format", "markdown", "--fail-on", "warning"]) == 1
+    assert "| 2 | unknown |" in capsys.readouterr().out
+    assert cli.main(args) == 0
+    assert "Report claims: 1 backed, 1 unbacked, 1 unknown" in capsys.readouterr().out
+
+
+def test_staged_cli_ignores_unstaged_relaxations(project, capsys):
+    subprocess.run(["git", "-C", str(project), "add", "app"], check=True)
+    (project / "app" / "a.py").write_text("def broken(:\n")
+    subprocess.run(["git", "-C", str(project), "add", "app"], check=True)
+    (project / ".wirecheck.toml").write_text('disable = ["WC100"]\n')
+    assert cli.main(["check", "--staged", "--root", str(project)]) == 1
+    assert "WC100" in capsys.readouterr().out

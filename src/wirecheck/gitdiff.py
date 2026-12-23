@@ -64,7 +64,7 @@ def _path(raw: bytes) -> str:
 def decode_source(data: bytes) -> str:
     """Decode Python source bytes: UTF-8, else its PEP 263 cookie, else Latin-1."""
     try:
-        return data.decode("utf-8")
+        return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
     try:
@@ -87,6 +87,7 @@ class ChangeSet:
     current_sources: dict[str, str] = field(default_factory=dict)
     root: Path | None = None  # repository top level the paths are relative to
     staged: bool = False
+    touched: set[str] = field(default_factory=set)  # all file types, including both sides of renames
 
     @property
     def changed_files(self) -> list[str]:
@@ -300,7 +301,7 @@ def read_blobs(root: Path, specs: Iterable[str]) -> dict[str, bytes | None]:
     result: dict[str, bytes | None] = {}
     batchable = [s for s in specs if "\n" not in s and "\r" not in s]
     for s in specs:
-        if s not in batchable:  # cannot travel through a line-based protocol
+        if "\n" in s or "\r" in s:  # cannot travel through a line-based protocol
             try:
                 result[s] = _git(root, "cat-file", "blob", s)
             except GitError:
@@ -328,6 +329,56 @@ def read_blobs(root: Path, specs: Iterable[str]) -> dict[str, bytes | None]:
         else:  # "<spec> missing" / "ambiguous"
             result[s] = None
     return result
+
+
+@dataclass
+class StagedTree:
+    """Regular files in the index, addressed by blob ID, independent of local edits."""
+
+    root: Path
+    blobs: dict[str, str]
+    directories: set[str]
+
+    @classmethod
+    def load(cls, root: Path, *paths: str) -> StagedTree:
+        blobs = {}
+        directories: set[str] = set()
+        for raw in _git(root, "ls-files", "--stage", "-z", "--", *paths).split(b"\0"):
+            if not raw:
+                continue
+            meta, path = raw.split(b"\t", 1)
+            mode, oid, stage = meta.split()
+            if stage != b"0":
+                raise GitError(f"resolve the merge conflict in {_path(path)} before checking --staged")
+            if mode.startswith(b"100"):
+                rel = _path(path)
+                blobs[rel] = oid.decode("ascii")
+                parent = rel.rpartition("/")[0]
+                while parent and parent not in directories:
+                    directories.add(parent)
+                    parent = parent.rpartition("/")[0]
+        return cls(root, blobs, directories)
+
+    def read(self, paths: Iterable[str], max_bytes: int | None = None) -> dict[str, str]:
+        """Read just the requested files in batches. Never substitute worktree bytes."""
+        wanted = [p for p in paths if p in self.blobs]
+        if wanted and max_bytes is not None:
+            # Check sizes before asking Git to materialize potentially huge blobs.
+            ids = "".join(self.blobs[p] + "\n" for p in wanted).encode("ascii")
+            sizes = _git(self.root, "cat-file", "--batch-check=%(objectsize)", input=ids).splitlines()
+            if len(sizes) != len(wanted) or not all(s.isdigit() for s in sizes):
+                raise GitError("could not determine staged file sizes")
+            wanted = [p for p, size in zip(wanted, sizes, strict=True) if int(size) <= max_bytes]
+        texts = {}
+        for pos in range(0, len(wanted), 128):
+            chunk = wanted[pos : pos + 128]
+            data = read_blobs(self.root, (self.blobs[p] for p in chunk))
+            for p in chunk:
+                raw = data[self.blobs[p]]
+                if raw is None:
+                    raise GitError(f"could not read staged file {p}")
+                texts[p] = decode_source(raw) if p.endswith(".py") else raw.decode("utf-8-sig", "replace")
+        return texts
 
 
 def _text(data: bytes | None) -> str | None:
@@ -415,17 +466,20 @@ def collect_changes(
 
     Returned paths are relative to the repository top level, wherever ``root`` points.
     """
-    top = toplevel(Path(root))
-    commits = has_commits(top)
-    if staged and base is None and commits:
+    return collect_at_root(toplevel(Path(root)), base, only_python, staged=staged, paths=paths)
+
+
+def collect_at_root(
+    top: Path, base: str | None, only_python: bool = True, *, staged: bool = False, paths: list[str] | None = None
+) -> ChangeSet:
+    """Like collect_changes when the caller has already located the repository root."""
+    if staged and base is None:
         base = "HEAD"
-    if base is not None:
-        if base in ("HEAD", "@") and not commits:
-            base_rev = None  # e.g. the pre-commit hook of the very first commit
-        else:
-            base_rev = _verify_commit(top, base)
+    if base in ("HEAD", "@"):
+        # rev-parse returns no output on an unborn branch.
+        base_rev = _run(top, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False).strip() or None
     else:
-        base_rev = None
+        base_rev = _verify_commit(top, base) if base is not None else None
     cs = ChangeSet(base=base if base_rev is not None else None, root=top, staged=staged)
     wanted = _normalise_paths(top, paths)
 
@@ -444,6 +498,7 @@ def collect_changes(
     old_of: dict[str, str | None] = {}  # current path -> path at base (None = new)
     patch_paths: set[str] = set()
     for e in entries:
+        cs.touched.update(p for p in (e.old, e.new) if p is not None)
         if e.new_mode == _SUBMODULE_MODE or (e.old_mode == _SUBMODULE_MODE and e.new is None):
             continue
         if not (_selected(e.new, wanted) or _selected(e.old, wanted)):
@@ -475,7 +530,7 @@ def collect_changes(
         if staged:
             pcmd.append("--cached")
         pcmd += [against, "--"]
-        if wanted is not None and len(patch_paths) <= _MAX_PATHSPECS:
+        if len(patch_paths) <= _MAX_PATHSPECS and sum(map(len, patch_paths)) < 20000:
             pcmd += [f":(literal){p}" for p in sorted(patch_paths)]
         added = _parse_added_lines(_git(top, *pcmd), set(new_with_content))
     else:
@@ -486,6 +541,7 @@ def collect_changes(
         listed = _git(top, "ls-files", "-z", "--others", "--exclude-standard", check=False)
         for raw in filter(None, listed.split(b"\0")):
             p = _path(raw)
+            cs.touched.add(p)
             if keep(p) and _selected(p, wanted) and p not in old_of and (top / p).is_file():
                 old_of[p] = None
                 cs.new_files.add(p)
@@ -509,7 +565,7 @@ def collect_changes(
             if cur is None:
                 if staged_blobs.get(f":{p}") is not None:
                     continue  # binary content
-                cur = ""
+                raise GitError(f"could not read staged file {p}, check for unresolved conflicts")
             cs.current_sources[p] = cur
         old = old_of.get(p)
         if old is None or p not in base_specs:

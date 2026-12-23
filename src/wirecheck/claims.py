@@ -21,6 +21,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,7 +45,7 @@ class FileDiff:
 @dataclass
 class TestRun:
     command: str
-    ok: bool
+    ok: bool | None  # None when there is no conclusive result
     after_last_edit: bool
 
 
@@ -107,16 +108,53 @@ def parse_unified_diff(text: str) -> list[FileDiff]:
 
 # --------------------------------------------------------------- transcript
 _TEST_CMD = re.compile(
-    r"(?<![\w-])(pytest|py\.test|python[\d.]*\s+-m\s+(pytest|unittest)|tox|nox|"
-    r"(npm|pnpm|yarn|bun)\s+(run\s+)?test|jest|vitest|mocha|go\s+test|cargo\s+(test|nextest)|"
-    r"make\s+(test|check)|gradle\w*\s+test|mvn\w*\s+test|rspec|phpunit|ctest|uv\s+run\s+pytest)\b"
+    r"(?:pytest|py\.test|(?:py|python[\d.]*)\s+-m\s+(?:pytest|unittest)|tox|nox|"
+    r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|jest|vitest|mocha|go\s+test|cargo\s+(?:test|nextest run)|"
+    r"make\s+(?:test|check)|gradle\w*\s+test|mvn\w*\s+test|rspec|phpunit|ctest)(?=\s|$)"
 )
 _TEST_FAILED = re.compile(
-    r"\b\d+ (failed|errors?)\b|^FAILED\b|^ERROR\b|\bTests?:\s+\d+ failed|test result: FAILED|"
-    r"^FAIL\b|^--- FAIL|\bAssertionError\b|\bnpm ERR!|exit code [1-9]",
+    r"\b[1-9]\d* (?:failed|errors?|failures?)\b|^FAILED\b|^ERROR\b|test result: FAILED|"
+    r"^FAIL\b|^--- FAIL|\bAssertionError\b|\bnpm ERR!|exit code [1-9]|(?:Failures|Errors):\s*[1-9]",
     re.MULTILINE,
 )
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_NO_TESTS = re.compile(r"\b(?:no tests (?:ran|found|collected)|ran 0 tests|0 passing)\b", re.I)
+_TEST_PASSED = re.compile(
+    r"\b[1-9]\d* (?:passed|passing|successes)\b|^OK(?:\s|$)|^ok\s+|^PASS\b|test result: ok|"
+    r"^Tests run: [1-9]\d*, Failures: 0, Errors: 0|^BUILD SUCCESS(?:FUL)?\b",
+    re.MULTILINE,
+)
+_DRY_RUN = {"--version", "-V", "--help", "-h", "--collect-only", "--co", "--listTests", "--dry-run", "--no-run"}
 _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "str_replace_editor"}
+
+
+def _test_command(command: str) -> str | None:
+    """Recognise the executable, not a package install, quoted example or filename."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    lexer.escape = ""  # preserve backslashes in Windows executable paths
+    try:
+        words = list(lexer)
+    except ValueError:
+        return None
+    args: list[str] = []
+    for word in [*words, ";"]:
+        if word not in {";", "&&", "||", "|", "&"}:
+            args.append(word)
+            continue
+        if not args:
+            continue
+        while args and (args[0] in {"env", "npx", "time", "exec"} or re.match(r"^\w+=", args[0])):
+            args.pop(0)
+        if args[:2] in (["uv", "run"], ["poetry", "run"], ["pipenv", "run"], ["pnpm", "exec"], ["bundle", "exec"]):
+            args = args[2:]
+        if args and not _DRY_RUN.intersection(args):
+            args[0] = args[0].replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".exe")
+            if match := _TEST_CMD.match(" ".join(args)):
+                # Only display the runner. An environment prefix or arguments may be sensitive.
+                return match.group()
+        args = []
+    return None
 
 
 def _content_text(content) -> str:
@@ -127,67 +165,105 @@ def _content_text(content) -> str:
     return ""
 
 
-def read_transcript(path: str | Path) -> tuple[str, list[FileDiff], list[TestRun]]:
-    """Final report, edits since the last user prompt, and test runs, from a Claude Code JSONL transcript."""
-    entries = []
-    for raw in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            entries.append(json.loads(raw))
-        except json.JSONDecodeError:
-            continue
-    # Work since the last real user prompt (a user entry that is not just tool results).
-    start = 0
-    for i, e in enumerate(entries):
-        msg = e.get("message") or {}
-        if e.get("type") == "user" and msg.get("role", "user") == "user":
-            content = msg.get("content")
-            if isinstance(content, str) or (
-                isinstance(content, list) and any(isinstance(c, dict) and c.get("type") == "text" for c in content)
-            ):
-                start = i
+def read_transcript(path: str | Path) -> tuple[str, list[FileDiff], list[TestRun] | None]:
+    """Read the last task in one pass. Incomplete logs cannot prove that no tests ran."""
     report = ""
-    edits: dict[str, FileDiff] = {}
-    calls: dict[str, tuple[int, str]] = {}  # tool_use id -> (position, test command)
-    results: dict[str, tuple[bool, str]] = {}
-    last_edit = -1
-    for i, e in enumerate(entries[start:], start):
-        msg = e.get("message") or {}
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        for c in content:
-            if not isinstance(c, dict):
+    changes: list[tuple[int, str, dict]] = []
+    calls: dict[str, tuple[int, str]] = {}
+    results: dict[str, bool | None] = {}
+    failed_edits: set[str] = set()
+    incomplete = False
+    has_prompt = False
+    with Path(path).open(encoding="utf-8-sig", errors="replace") as stream:
+        for i, raw in enumerate(stream):
+            if not raw.strip():
                 continue
-            kind = c.get("type")
-            if kind == "text" and e.get("type") == "assistant":
-                report = c.get("text") or report
-            elif kind == "tool_use":
-                name = c.get("name") or ""
-                inp = c.get("input") or {}
-                if name in _EDIT_TOOLS:
-                    last_edit = i
-                    p = str(inp.get("file_path") or inp.get("path") or inp.get("notebook_path") or "")
-                    fd = edits.setdefault(p, FileDiff(path=p))
-                    for key in ("new_string", "content", "new_source"):
-                        if isinstance(inp.get(key), str):
-                            fd.added.extend(inp[key].splitlines())
-                    for ed in inp.get("edits") or []:
-                        if isinstance(ed, dict) and isinstance(ed.get("new_string"), str):
-                            fd.added.extend(ed["new_string"].splitlines())
-                    if isinstance(inp.get("old_string"), str):
-                        fd.removed.extend(inp["old_string"].splitlines())
-                elif name == "Bash":
-                    cmd = str(inp.get("command") or "")
-                    if _TEST_CMD.search(cmd):
-                        calls[str(c.get("id"))] = (i, cmd)
-            elif kind == "tool_result":
-                text = _content_text(c.get("content"))
-                results[str(c.get("tool_use_id"))] = (bool(c.get("is_error")), text)
-    runs = []
-    for tid, (pos, cmd) in calls.items():
-        is_error, text = results.get(tid, (True, ""))
-        ok = not is_error and not _TEST_FAILED.search(text[-4000:])
-        runs.append(TestRun(command=cmd.strip()[:120], ok=ok, after_last_edit=pos > last_edit))
+            try:
+                entry = json.loads(raw)
+            except json.JSONDecodeError:
+                incomplete = True
+                continue
+            if not isinstance(entry, dict) or not isinstance(msg := entry.get("message"), dict):
+                continue
+            role, content = entry.get("type"), msg.get("content")
+            blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+            if (
+                role == "user"
+                and msg.get("role", "user") == "user"
+                and not entry.get("isMeta")
+                and (
+                    isinstance(content, str)
+                    or (
+                        any(b.get("type") == "text" for b in blocks)
+                        and not any(b.get("type") == "tool_result" for b in blocks)
+                    )
+                )
+            ):
+                has_prompt = True
+                report, incomplete = "", False
+                changes.clear()
+                calls.clear()
+                results.clear()
+                failed_edits.clear()
+                continue
+            if role == "assistant":
+                # A progress update before a tool call is not a completion report.
+                if any(b.get("type") == "tool_use" for b in blocks):
+                    report = ""
+                else:
+                    text = (
+                        content
+                        if isinstance(content, str)
+                        else _content_text([b for b in blocks if b.get("type") == "text"])
+                    )
+                    if text.strip():
+                        report = text
+            for c in blocks:
+                if role == "assistant" and c.get("type") == "tool_use":
+                    name, inp, tid = c.get("name"), c.get("input"), str(c.get("id") or "")
+                    if not isinstance(inp, dict) or not isinstance(name, str):
+                        incomplete = True
+                        continue
+                    if name in _EDIT_TOOLS:
+                        changes.append((i, tid, inp))
+                    elif name == "Bash" and (cmd := _test_command(str(inp.get("command") or ""))):
+                        calls[tid] = (i, cmd)
+                elif c.get("type") == "tool_result":
+                    tid = str(c.get("tool_use_id") or "")
+                    if c.get("is_error"):
+                        failed_edits.add(tid)
+                    if tid in calls:
+                        text = _ANSI.sub("", _content_text(c.get("content"))[-8000:])
+                        if _TEST_FAILED.search(text):
+                            results[tid] = False
+                        elif _NO_TESTS.search(text):
+                            results[tid] = None
+                        elif c.get("is_error"):
+                            results[tid] = False
+                        else:
+                            results[tid] = True if _TEST_PASSED.search(text) else None
+    edits: dict[str, FileDiff] = {}
+    last_edit = -1
+    for pos, tid, inp in changes:
+        if tid in failed_edits:
+            continue
+        last_edit = pos
+        p = str(inp.get("file_path") or inp.get("path") or inp.get("notebook_path") or "")
+        if not p:
+            continue
+        fd = edits.setdefault(p, FileDiff(path=p))
+        items = inp.get("edits")
+        for edit in [inp, *(items if isinstance(items, list) else [])]:
+            if not isinstance(edit, dict):
+                continue
+            for key in ("new_string", "content", "new_source"):
+                if isinstance(edit.get(key), str):
+                    fd.added.extend(edit[key].splitlines())
+            if isinstance(edit.get("old_string"), str):
+                fd.removed.extend(edit["old_string"].splitlines())
+    runs = [TestRun(cmd, results.get(tid), pos > last_edit) for tid, (pos, cmd) in calls.items()]
+    if incomplete or (not has_prompt and not calls):
+        return report, list(edits.values()), None
     return report, list(edits.values()), runs
 
 
@@ -346,6 +422,9 @@ def extract_claims(message: str, *, negation: bool = True, templates: bool = Tru
         # Claims that are themselves negative-sounding come before the negation filter.
         if (
             _COMPAT.search(st)
+            and not re.search(
+                r"\b(?:not|isn't|aren't|never|unlikely to be)\s+(?:fully\s+)?(?:backwards?[- ]+)?compatible\b", st, re.I
+            )
             and "change which" not in st
             and not re.search(r"\b(is|are|was|this is) (a )?breaking\b", st, re.IGNORECASE)
         ):
@@ -482,7 +561,12 @@ def verify(claim: Claim, ev: Evidence) -> Verdict:
         parametrized = any(_PARAM.search(line) for f in test_files for line in f.added)
         if claim.count and claim.count >= 3 and defs * 2 < claim.count and not ev.truncated and not parametrized:
             return Verdict(claim, "unbacked", f"claims {claim.count} tests; the change adds {defs} test function(s)")
-        return Verdict(claim, "backed", f"{len(test_files)} test file(s), {defs} new test definition(s)")
+        examples = ", ".join(sorted({f.path for f in test_files})[:3])
+        if not defs and not parametrized:
+            return Verdict(
+                claim, "unknown", f"test files changed but no new test definition was recognized in {examples}"
+            )
+        return Verdict(claim, "backed", f"{defs} new test definition(s) in {examples}")
     if claim.kind == "docs":
         t = claim.target
         if t == "readme":
@@ -524,23 +608,28 @@ def verify(claim: Claim, ev: Evidence) -> Verdict:
             status = "unknown" if ev.truncated else "unbacked"
             return Verdict(claim, status, f"{' and '.join(missing)} not found where the rename would put it")
         hay = added if claim.verb == "add" else removed
-        if _word_in(claim.target, hay) or _word_in(claim.target, paths):
-            return Verdict(claim, "backed", f"`{claim.target}` appears in the {claim.verb}ed lines")
+        side = "added" if claim.verb == "add" else "removed"
+        for file in files:
+            if _word_in(claim.target, "\n".join(getattr(file, side))):
+                return Verdict(claim, "backed", f"`{claim.target}` appears in {side} lines of `{file.path}`")
+        if _word_in(claim.target, paths):
+            return Verdict(claim, "backed", f"`{claim.target}` appears in a changed path")
         if ev.truncated:
             return Verdict(claim, "unknown", "some patches are missing")
-        side = "added" if claim.verb == "add" else "removed"
         msg = f"`{claim.target}` appears in no {side} line of the change"
         near = _closest(claim.target, hay)
         return Verdict(claim, "unbacked", msg + (f"; the closest {side} name is `{near}`" if near else ""))
     if claim.kind == "tests_pass":
         if ev.test_runs is None:
-            return Verdict(claim, "unknown", "no transcript")
+            return Verdict(claim, "unknown", "no transcript or incomplete test history")
         if not ev.test_runs:
-            return Verdict(claim, "contradicted", "no test command was run in this session")
+            return Verdict(claim, "contradicted", "the transcript shows no recognized test run for this task")
         fresh = [r for r in ev.test_runs if r.after_last_edit]
         if not fresh:
-            return Verdict(claim, "unbacked", "tests last ran before the final edits; the edited code was never tested")
+            return Verdict(claim, "unbacked", "the last recorded test run preceded the final edit")
         last = fresh[-1]
+        if last.ok is None:
+            return Verdict(claim, "unknown", "the latest test command has no conclusive result")
         if not last.ok:
             return Verdict(claim, "contradicted", f"the last test run after the final edit failed: `{last.command}`")
         return Verdict(claim, "backed", f"`{last.command}` passed after the last edit")

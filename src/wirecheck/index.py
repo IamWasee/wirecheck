@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import Config
+from .gitdiff import StagedTree, decode_source
 from .model import (
     AttrRef,
     CallSite,
@@ -124,7 +125,8 @@ def _git(root: Path, *args: str) -> str | None:
         out = subprocess.run(
             ["git", "-C", str(root), *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             check=True,
             timeout=60,
         )
@@ -255,9 +257,7 @@ def detect_source_roots(
     roots: list[str] = []
     for candidate in ("src", "lib", "python"):
         # A package (with __init__.py) or a namespace package (a sub-directory of .py files).
-        if (root / candidate).is_dir() and any(
-            p.startswith(candidate + "/") and (p.endswith("__init__.py") or p.count("/") >= 2) for p in py_files
-        ):
+        if any(p.startswith(candidate + "/") and (p.endswith("__init__.py") or p.count("/") >= 2) for p in py_files):
             roots.append(candidate)
     roots.extend(r for r in _manifest_roots(py_files, files or [], cfg) if r not in roots)
     if sources is not None:
@@ -318,11 +318,17 @@ class ProjectIndex:
     _parse_used: dict = field(default_factory=dict)  # entries to persist
     _cache_dirty: bool = False
     use_cache: bool = True
+    staged_tree: StagedTree | None = None
+
+    def has_file(self, rel: str) -> bool:
+        if self.staged_tree is not None:
+            return rel in self.staged_tree.blobs
+        return (self.root / rel).is_file()
 
     # ------------------------------------------------------------ parse cache
     def parse_cached(self, source: str, rel: str, name: str, is_test: bool) -> Module:
         """Parse `source`, reusing an earlier parse of identical content at the same path."""
-        key = _cache_key(source, rel, name)
+        key = _cache_key(source, rel, name, is_test)
         entry = self._parse_used.get(key) or self._parse_cache.get(key)
         if entry is not None:
             try:
@@ -390,6 +396,14 @@ class ProjectIndex:
         Scripts, tests run by pytest, and apps that add their folder to `sys.path` import
         such modules by bare name; wirecheck cannot know which, so these are never errors.
         """
+        if self.staged_tree is not None:
+            for parent in Path(importer_path).parents:
+                if (
+                    self.has_file((parent / f"{top}.py").as_posix())
+                    or (parent / top).as_posix() in self.staged_tree.directories
+                ):
+                    return True
+            return False
         here = (self.root / importer_path).parent
         root = self.root.resolve()
         while True:
@@ -880,9 +894,9 @@ def _module_to_dict(m: Module) -> dict:
     return d
 
 
-def _cache_key(source: str, rel: str, name: str) -> str:
+def _cache_key(source: str, rel: str, name: str, is_test: bool) -> str:
     digest = hashlib.sha1(source.encode("utf-8", errors="replace")).hexdigest()
-    return f"{digest}:{rel}:{name}"
+    return f"{digest}:{rel}:{name}:{int(is_test)}"
 
 
 def _load_cache(root: Path) -> dict:
@@ -923,7 +937,7 @@ def _read_sources(root: Path, py_files: list[str], overrides: dict[str, str | No
         except OSError:
             continue
         if len(raw) <= cfg.max_file_bytes:
-            out[rel] = raw.decode("utf-8", errors="replace")
+            out[rel] = decode_source(raw)
     return out
 
 
@@ -948,6 +962,8 @@ def build_index(
     cfg: Config,
     overrides: dict[str, str | None] | None = None,
     use_cache: bool = True,
+    *,
+    staged_tree: StagedTree | None = None,
 ) -> ProjectIndex:
     """Index the project at `root`.
 
@@ -955,17 +971,22 @@ def build_index(
     it is used to build an index of another revision in memory.
     """
     root = root.resolve()
-    files = list_files(root, cfg)
     overrides = overrides or {}
-    for path, src in overrides.items():
-        if src is not None and path not in files:
-            files.append(path)
-    files.sort()
+    if staged_tree is None:
+        files = sorted(set(list_files(root, cfg)) | {p for p, s in overrides.items() if s is not None})
+    else:
+        files = sorted(p for p in staged_tree.blobs if not cfg.is_excluded(p))
     py_files = [f for f in files if f.endswith(".py") and not (f in overrides and overrides[f] is None)]
-    sources = _read_sources(root, py_files, overrides, cfg)
+    text_files = [p for p in files if Path(p).suffix in _CONFIG_SUFFIXES or Path(p).name in _CONFIG_NAMES]
+    if staged_tree is None:
+        sources = _read_sources(root, py_files, overrides, cfg)
+    else:
+        sources = staged_tree.read(py_files, cfg.max_file_bytes)
+        config_text = staged_tree.read(text_files, cfg.max_file_bytes)
     roots = detect_source_roots(root, py_files, cfg, files=files, sources=sources)
     index = ProjectIndex(root=root, config=cfg, source_roots=roots)
     index.manifests = manifest_dirs(files)
+    index.staged_tree = staged_tree
 
     index.use_cache = use_cache
     index._parse_cache = _load_cache(root) if use_cache else {}
@@ -975,7 +996,8 @@ def build_index(
     hits = 0
     for rel, source in sources.items():
         name, _importable = module_name_or_script(rel, roots)
-        key = _cache_key(source, rel, name)
+        is_test = cfg.is_test(rel)
+        key = _cache_key(source, rel, name, is_test)
         keys[rel] = key
         entry = index._parse_cache.get(key)
         if entry is not None:
@@ -986,7 +1008,7 @@ def build_index(
                 continue
             except (KeyError, TypeError, ValueError):
                 pass
-        jobs.append((source, rel, name, cfg.is_test(rel)))
+        jobs.append((source, rel, name, is_test))
 
     for mod in _parse_many(jobs):
         ready[mod.path] = mod
@@ -1004,16 +1026,18 @@ def build_index(
         index.by_path[rel] = mod
 
     index.top_packages = {name.split(".")[0] for name in index.modules}
-    for rel in files:
-        if Path(rel).suffix in _CONFIG_SUFFIXES or Path(rel).name in _CONFIG_NAMES:
-            index.text_files.append(rel)
+    index.text_files = text_files
+    for rel in text_files:
+        if staged_tree is not None:
+            text = config_text.get(rel, "")
+        else:
             try:
                 if (root / rel).stat().st_size > cfg.max_file_bytes:
                     continue
                 text = (root / rel).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            index.config_refs.update(_CONFIG_IDENT_RE.findall(text))
+        index.config_refs.update(_CONFIG_IDENT_RE.findall(text))
 
     index.stats = {"modules": len(index.by_path), "parsed": len(jobs), "cache_hits": hits}
     return index
