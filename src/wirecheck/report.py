@@ -266,9 +266,13 @@ def render_gitlab(result: Any) -> str:
     """Render the findings as a GitLab Code Quality report."""
     root = getattr(result, "root", None)
     entries = []
+    seen: Counter[tuple[str, str, str]] = Counter()
     for f in _findings(result):
         path = _relpath(f.path, root)
-        identity = json.dumps((f.rule, path, f.message), separators=(",", ":"))
+        key = (f.rule, path, f.message)
+        # GitLab merges equal fingerprints, so number the repeats of one finding within a file.
+        identity = json.dumps((*key, seen[key]) if seen[key] else key, separators=(",", ":"))
+        seen[key] += 1
         entries.append(
             {
                 "description": f.message,

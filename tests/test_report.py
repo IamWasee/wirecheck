@@ -138,6 +138,13 @@ def test_gitlab_fingerprint_uses_rule_path_and_message_but_not_line(tmp_path):
     assert original["fingerprint"] != entry("WC105", "app/file.py", 7, "different message")["fingerprint"]
 
 
+def test_gitlab_repeated_finding_gets_its_own_fingerprint(tmp_path):
+    twice = [Finding("WC105", Severity.ERROR, "app/file.py", line, "same message") for line in (3, 9)]
+    a, b = json.loads(report.render_gitlab(make(tmp_path, twice)))
+    (alone,) = json.loads(report.render_gitlab(make(tmp_path, twice[:1])))
+    assert a["fingerprint"] == alone["fingerprint"] != b["fingerprint"]
+
+
 def test_gitlab_empty_report(tmp_path):
     assert json.loads(report.render(make(tmp_path, []), "gitlab")) == []
 
