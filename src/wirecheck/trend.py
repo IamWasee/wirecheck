@@ -116,12 +116,14 @@ def read_logs(root: Path) -> tuple[Days, int, int]:
     read = skipped = 0
     logs = sorted((p.stat().st_mtime, p) for p in root.rglob("*.jsonl") if "subagents" not in p.parts)
     for number, (_, path) in enumerate(logs):
+        mine: Days = {}  # added only when the whole log was read, so "not counted" is true
         try:
             with path.open("rb", buffering=trust.BUFFER) as fh:
-                tally(fh, days, seen, done, number)
+                tally(fh, mine, seen, done, number)
         except (OSError, MemoryError):
             skipped += 1  # one unreadable log must not cost the whole report
             continue
+        days.update(mine)  # keys carry the log's number, so nothing is overwritten
         read += 1
     return days, read, skipped
 

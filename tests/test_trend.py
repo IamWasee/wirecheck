@@ -144,5 +144,20 @@ def test_reads_the_logs_under_a_folder(tmp_path):
     assert trend._total(days.values())["stops"] == 1
 
 
+def test_a_log_that_fails_part_way_is_not_counted(tmp_path, monkeypatch):
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.jsonl").write_bytes(b"\n".join(session(edit(), bash("pytest"))))
+    real = trend.tally
+
+    def fails_on_the_second(lines, days, seen, done, number):
+        real(lines, days, seen, done, number)
+        if number == 1:
+            raise MemoryError
+
+    monkeypatch.setattr(trend, "tally", fails_on_the_second)
+    days, sessions, skipped = trend.read_logs(tmp_path)
+    assert (sessions, skipped, trend._total(days.values())["stops"]) == (1, 1, 1)
+
+
 def test_no_logs():
     assert "no tool calls" in trend.render({}, 0)
