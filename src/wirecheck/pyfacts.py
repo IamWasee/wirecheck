@@ -290,6 +290,10 @@ def class_info(node: ast.ClassDef) -> ClassInfo:
         b in TUPLE_LIKE_BASES for b in info.bases
     )
     is_attrs = any(d in ATTRS_DECORATORS for d in info.decorators)
+    class_kw_only = _decorator_kw_only(node)
+    if is_attrs and class_kw_only is not False:
+        info.kw_only_unknown = True  # whether attrs applies it to inherited fields too depends on the version
+    after_kw_only_marker = False
     candidates: dict[str, set[str]] = {}  # attribute -> types of the values assigned to it
     declared: dict[str, set[str]] = {}  # attribute -> annotated types (class body or `self.x: T`)
 
@@ -338,8 +342,10 @@ def class_info(node: ast.ClassDef) -> ClassInfo:
                 pass
             elif is_attrs:
                 _add_attrs_field(info, name, stmt.value)
-            elif dotted(stmt.annotation) not in KW_ONLY_MARKERS:  # dataclass `_: KW_ONLY` is a marker, not a field
-                _add_field(info, name, stmt.value)
+            elif dotted(stmt.annotation) in KW_ONLY_MARKERS:  # dataclass `_: KW_ONLY` is a marker, not a field
+                after_kw_only_marker = True
+            else:
+                _add_field(info, name, stmt.value, True if after_kw_only_marker else class_kw_only)
             declared.setdefault(name, set()).add(annotation_type(stmt.annotation))
         elif isinstance(stmt, ast.ClassDef):
             info.class_attrs.add(stmt.name)
@@ -356,26 +362,47 @@ def class_info(node: ast.ClassDef) -> ClassInfo:
     return info
 
 
-def _in_init(value: ast.expr | None, calls: set[str]) -> bool | None:
-    """Whether a field is an `__init__` parameter: False for `init=False`, None when it cannot be told."""
+def _flag(value: ast.expr | None, calls: set[str], flag: str, default: bool | None) -> bool | None:
+    """The literal bool `flag=` of a `calls(...)` value, `default` when it is not given, None when it cannot be told."""
     if not (isinstance(value, ast.Call) and dotted(value.func) in calls):
-        return True
+        return default
     for k in value.keywords:
-        if k.arg is None:  # `**opts` may carry `init=`
+        if k.arg is None:  # `**opts` may carry the flag
             return None
-        if k.arg == "init":
+        if k.arg == flag:
             ok = isinstance(k.value, ast.Constant) and isinstance(k.value.value, bool)
             return k.value.value if ok else None
-    return True
+    return default
 
 
-def _add_field(info: ClassInfo, name: str, value: ast.expr | None) -> None:
+def _in_init(value: ast.expr | None, calls: set[str]) -> bool | None:
+    """Whether a field is an `__init__` parameter: False for `init=False`, None when it cannot be told."""
+    return _flag(value, calls, "init", True)
+
+
+def _decorator_kw_only(node: ast.ClassDef) -> bool | None:
+    """`kw_only=` of a dataclass or attrs decorator."""
+    for d in node.decorator_list:
+        if isinstance(d, ast.Call) and dotted(d.func) in DATACLASS_DECORATORS:
+            return _flag(d, DATACLASS_DECORATORS, "kw_only", False)
+    return False
+
+
+def _note_kw_only(info: ClassInfo, name: str, kw_only: bool | None) -> None:
+    if kw_only is None:
+        info.kw_only_unknown = True
+    elif kw_only:
+        info.kw_only.append(name)
+
+
+def _add_field(info: ClassInfo, name: str, value: ast.expr | None, kw_only: bool | None) -> None:
     in_init = _in_init(value, DATACLASS_FIELD_CALLS)
     if in_init is False:
         return
     info.fields.append(name)
     if in_init is None:
         info.init_names[name] = ""
+    _note_kw_only(info, name, _flag(value, DATACLASS_FIELD_CALLS, "kw_only", kw_only))  # the field's own wins
 
 
 def _add_attrs_field(info: ClassInfo, name: str, value: ast.expr | None) -> None:
@@ -396,6 +423,7 @@ def _add_attrs_field(info: ClassInfo, name: str, value: ast.expr | None) -> None
         init_name = ""
     if init_name != name:
         info.init_names[name] = init_name  # "" = unknown
+    _note_kw_only(info, name, _flag(value, ATTRS_FIELD_CALLS, "kw_only", False))
 
 
 def attribute_types(declared: dict[str, set[str]], assigned: dict[str, set[str]]) -> dict[str, str]:
