@@ -117,6 +117,8 @@ _TEST_CMD = re.compile(
 )
 # Not a runner we know, but the words say it may run tests: `./scripts/test.sh`, `just ci`.
 _MAYBE_TESTS = re.compile(r"test|spec|check|verify|\bci\b|\btox\b|\bnox\b", re.I)
+# No command without one of these words can match either pattern above. Splitting a long command is slow.
+_TEST_WORD = re.compile(_MAYBE_TESTS.pattern + "|jest|mocha|phpunit", re.I)
 # Programs that never run a test suite, whatever their arguments mention.
 _NEVER_TESTS = re.compile(
     r"(?:ls|dir|cat|bat|head|tail|less|e?grep|rg|ag|find|fd|cd|pushd|popd|pwd|echo|printf|sed|awk|wc|sort|uniq|diff|"
@@ -162,6 +164,8 @@ _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "str
 
 def _test_command(command: str) -> tuple[str, bool, bool] | None:
     """(runner, known, partial) when a shell command runs tests, or may run them (known=False)."""
+    if not _TEST_WORD.search(command):
+        return None
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True

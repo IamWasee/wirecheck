@@ -11,13 +11,13 @@ from wirecheck import trend
 _IDS = count()
 
 
-def session(*steps, day="2026-03-02", model="claude-opus-5-6", effort="high") -> list[str]:
+def session(*steps, day="2026-03-02", model="claude-opus-5-6", effort="high") -> list[bytes]:
     """A prompt, the agent's steps (tool name, input, output) and its closing message, as log lines."""
 
     def line(kind, content, **message):
         entry = {"type": kind, "uuid": f"u{next(_IDS)}", "timestamp": f"{day}T10:00:00Z", "effort": effort}
         entry["message"] = {"role": kind, "content": content, **message}
-        return json.dumps(entry)
+        return json.dumps(entry).encode()
 
     lines = [line("user", "please do it")]
     for name, given, output in steps:
@@ -96,7 +96,7 @@ def test_a_resumed_session_is_counted_once():
     assert (c["stops"], c["edits"], c["tests"]) == (1, 1, 1)
 
 
-def stops(n, *, diff: bool, day: str) -> list[list[str]]:
+def stops(n, *, diff: bool, day: str) -> list[list[bytes]]:
     steps = [edit(), bash("git diff", "")] if diff else [edit()]
     return [session(*steps, day=day) for _ in range(n)]
 
@@ -136,9 +136,9 @@ def test_many_stops_from_a_few_sessions_are_not_a_move():
 
 def test_reads_the_logs_under_a_folder(tmp_path):
     (tmp_path / "project").mkdir()
-    (tmp_path / "project" / "a.jsonl").write_text("\n".join(session(edit(), bash("pytest"))), encoding="utf-8")
+    (tmp_path / "project" / "a.jsonl").write_bytes(b"\n".join(session(edit(), bash("pytest"))))
     (tmp_path / "project" / "subagents").mkdir()
-    (tmp_path / "project" / "subagents" / "b.jsonl").write_text("\n".join(session(edit())), encoding="utf-8")
+    (tmp_path / "project" / "subagents" / "b.jsonl").write_bytes(b"\n".join(session(edit())))
     days, sessions, skipped = trend.read_logs(tmp_path)
     assert (sessions, skipped) == (1, 0)
     assert trend._total(days.values())["stops"] == 1

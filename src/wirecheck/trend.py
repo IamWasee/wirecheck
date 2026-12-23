@@ -31,23 +31,21 @@ _SHELL_READ = re.compile(
     r"get-childitem|select-string)(?=\s|$)(?!\s*=)",
     re.I,
 )
-_HERE_STRING = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.S)  # PowerShell's heredoc
 _TRIMMERS = re.compile(r"(?<!\|)\|(?!\|)\s*(?:tail|head|e?grep|rg|sed|awk|tee|cat|wc|sort)\b", re.I)
 _STEPS = re.compile(r"&&|\|\||;|\n")
 
 
 def _reads(command: str) -> bool:
     """Whether a command reads or searches files. A script body or a message that says `grep` does not."""
-    bare = trust._QUOTED_TEXT.sub("''", _HERE_STRING.sub("", trust._HEREDOC.sub("", command)))
-    return bool(_SHELL_READ.search(bare))
+    return bool(_SHELL_READ.search(trust._bare(command)))
 
 
 def _piped(command: str) -> bool:
     """Whether a test's exit status is lost: a pipeline reports its last program, so a failure reads as 0."""
     if "pipefail" in command or "PIPESTATUS" in command:
         return False
-    for step in _STEPS.split(trust._HEREDOC.sub("", command)):
-        if (cut := _TRIMMERS.search(step)) and trust._is_test(step[: cut.start()]):
+    for step in _STEPS.split(trust._no_heredoc(command)):
+        if (cut := _TRIMMERS.search(step)) and trust._did(step[: cut.start()], [])[0]:
             return True
     return False
 
@@ -78,8 +76,8 @@ def _count(entry: dict, days: Days, done: set[str], session: int) -> None:
             command = str(given.get("command") or "")
             c["reads"] += _reads(command)
             c["edits"] += len(trust._written(command))
-            if trust._is_test(command):  # a known runner, not just a word like "check"
-                found = _test_command(trust._HEREDOC.sub("", command))
+            if trust._did(command, [])[0]:  # a known runner, not just a word like "check"
+                found = _test_command(trust._no_heredoc(command))
                 c["tests"] += 1
                 c["partial"] += bool(found and found[2])
                 if name == "Bash":  # only a POSIX pipe is known to drop the status
@@ -87,14 +85,14 @@ def _count(entry: dict, days: Days, done: set[str], session: int) -> None:
                     c["piped"] += _piped(command)
 
 
-def tally(lines: Iterable[str], days: Days, seen: set[str], done: set[str], session: int) -> None:
+def tally(lines: Iterable[bytes], days: Days, seen: set[str], done: set[str], session: int) -> None:
     """Add one session's tool calls and stops to `days`, reading its lines once."""
 
-    def watch() -> Iterator[str]:
+    def watch() -> Iterator[bytes]:
         for raw in lines:
-            if len(raw) <= trust.MAX_LINE and '"tool_use"' in raw:
+            if len(raw) <= trust.MAX_LINE and b'"tool_use"' in raw:
                 try:
-                    entry = json.loads(raw)
+                    entry = json.loads(raw.decode("utf-8-sig", "replace"))
                 except ValueError:
                     entry = None
                 if isinstance(entry, dict):
@@ -119,7 +117,7 @@ def read_logs(root: Path) -> tuple[Days, int, int]:
     logs = sorted((p.stat().st_mtime, p) for p in root.rglob("*.jsonl") if "subagents" not in p.parts)
     for number, (_, path) in enumerate(logs):
         try:
-            with path.open(encoding="utf-8-sig", errors="replace") as fh:
+            with path.open("rb", buffering=trust.BUFFER) as fh:
                 tally(fh, days, seen, done, number)
         except (OSError, MemoryError):
             skipped += 1  # one unreadable log must not cost the whole report
@@ -226,7 +224,8 @@ def render(days: Days, read: int, skipped: int = 0, *, color: bool = False) -> s
         *_moved(days, known[-1]),
         "",
         "  passed, no run, unclear, own diff: share of the stops that came after a code change",
-        "  unclear: something ran that may be a test. The rest of the stops ran code without a test, or failed one.",
+        "  unclear: something ran, and it is not clear that it tested the change",
+        "  The other stops ran the code, a build or a linter but no test, or their test failed.",
         "  reads/edit: files read or searched for each code edit",
         "  partial: share of test runs that ran only part of the suite",
         "  piped: share of Bash test runs piped into tail, grep and the like, so the exit status is not the test's",
