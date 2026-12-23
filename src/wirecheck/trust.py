@@ -380,24 +380,27 @@ def _ends_before(fh: BinaryIO, day: str) -> bool:
     return bool(days) and max(days).decode() < day
 
 
-def read_logs(root: Path, days: int = 0) -> tuple[list[Stop], int]:
-    """Every stop in the main sessions under `root` (of the last `days` days, if given), and how many sessions."""
+def read_logs(root: Path, days: int = 0) -> tuple[list[Stop], int, int]:
+    """Every stop in the main sessions under `root` (of the last `days` days, if given), how many sessions were
+    read and how many could not be."""
     start = time.time() - days * 86400 if days else 0.0
     since = time.strftime("%Y-%m-%d", time.gmtime(start)) if days else ""
     seen: set[str] = set()
     stops: list[Stop] = []
-    sessions = 0
+    sessions = skipped = 0
     logs = [(p.stat().st_mtime, p) for p in root.rglob("*.jsonl") if "subagents" not in p.parts]
     for _, path in sorted(x for x in logs if x[0] >= start):
         try:
             with path.open("rb", buffering=BUFFER) as fh:
                 if _ends_before(fh, since):
                     continue
-                stops.extend(s for s in follow(fh, State(), seen) if s.day >= since)
-        except OSError:
+                found = [s for s in follow(fh, State(), seen) if s.day >= since]
+        except (OSError, MemoryError):
+            skipped += 1  # one unreadable log must not cost the whole report
             continue
+        stops += found
         sessions += 1
-    return stops, sessions
+    return stops, sessions, skipped
 
 
 def _share(k: int, n: int) -> str:
@@ -484,8 +487,12 @@ def waiting_here(root: Path, project: Path) -> list[str]:
     """Code files of this project that changed after the last test in its newest session."""
     folder = root / re.sub(r"[^A-Za-z0-9]", "-", str(project))
     logs = sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime) if folder.is_dir() else []
+    try:
+        changed = current(logs[-1]).changed if logs else []
+    except (OSError, MemoryError):
+        return []
     out = []
-    for p in current(logs[-1]).changed if logs else []:
+    for p in changed:
         try:
             out.append((project / p).resolve().relative_to(project).as_posix())
         except (ValueError, OSError):

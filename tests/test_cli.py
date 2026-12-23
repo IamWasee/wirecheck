@@ -101,6 +101,18 @@ def test_no_arguments_prints_the_trust_report(claude_home, capsys):
     assert "on this machine only" in err
 
 
+def test_trust_says_how_many_logs_it_could_not_read(claude_home, capsys, monkeypatch):
+    from wirecheck import trust
+
+    def no_memory(*args):
+        raise MemoryError
+
+    _log(claude_home, "2999-01-01")
+    monkeypatch.setattr(trust, "follow", no_memory)
+    assert cli.main([]) == 0
+    assert "Not counted: 1 log that could not be read." in capsys.readouterr().out
+
+
 def test_trust_days(claude_home, capsys):
     _log(claude_home, "2020-01-01")
     assert cli.main(["trust"]) == 0 and "has not changed any code" in capsys.readouterr().out

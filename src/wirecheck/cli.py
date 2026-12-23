@@ -263,7 +263,7 @@ def cmd_trust(args: argparse.Namespace) -> int:
     if not root.is_dir():
         raise UsageError(f"no Claude Code logs in {root}; use Claude Code for a while, then come back")
     print("wirecheck: reading your Claude Code logs, on this machine only ...", file=sys.stderr)
-    stops, sessions = trust.read_logs(root, args.days)
+    stops, sessions, skipped = trust.read_logs(root, args.days)
     waiting = trust.waiting_here(root, _root(None))
     try:
         "█✓".encode(sys.stdout.encoding or "ascii")
@@ -271,6 +271,8 @@ def cmd_trust(args: argparse.Namespace) -> int:
     except UnicodeEncodeError:
         fill = "#"
     sys.stdout.write(trust.render(stops, sessions, waiting, color=_use_color(args, sys.stdout), fill=fill))
+    if skipped:
+        print(f"  Not counted: {skipped} log{'s' if skipped != 1 else ''} that could not be read.")
     return EXIT_OK
 
 
