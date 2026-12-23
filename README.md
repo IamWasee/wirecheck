@@ -4,35 +4,25 @@
 
 <p align="center"><img src="docs/img/hero.svg" alt="An agent says done; wirecheck finds a missing method, a bad keyword and an unregistered module" width="880"></p>
 
-**Catch broken Python calls, missing registrations and unsupported claims before an agent finishes.**
+**Your coding agent says "Done. All tests pass." wirecheck checks whether that is true, and whether the new code is connected to the rest of the repo.**
 
-WireCheck compares a change with the rest of your repository. A signature change can break
-a caller in an untouched file. A new handler can sit beside three registered handlers and
-never run. A summary can claim tests that the diff never added. WireCheck shows the exact
-call, registration point or missing evidence so you can check the fix.
+It compares the change with your whole project: calls to methods that do not exist, callers broken in
+files the agent never opened, new modules nobody registered, stubs left as `pass`, tests that never ran.
+In Claude Code it runs as a hook, so the agent has to fix the errors before it can stop.
 
-Runs locally with Python 3.11+ and Git. No API keys, model calls or runtime packages.
-WireCheck parses the project without executing its code.
+No model calls, no API key, no runtime dependencies. Your code is parsed, never executed.
 
-## Try it
-
-Install the published CLI with `pip install wirecheck`. To try the unreleased demo,
-run these commands from this checkout.
+## 🚀 Try it
 
 ```bash
-python -m pip install -e .
-wirecheck demo
+pip install wirecheck
+wirecheck check             # in your repo: checks uncommitted changes
+wirecheck install claude    # optional: run it on every Claude Code edit and stop
 ```
 
-The demo checks a sample checkout in a temporary Git repository. It catches a wrong keyword
-and a missing test, applies two example fixes, then checks the same report again. It leaves
-your files and Git index alone.
+Python 3.11+ and Git.
 
-In your own repository, run `wirecheck check` for local changes or `wirecheck check --staged`
-before committing. The staged check reads Python files, manifests and WireCheck settings
-from the Git index. A helper you forgot to stage cannot satisfy an import in the commit.
-
-## Example findings
+## 🔍 What it finds
 
 ```text
 $ wirecheck check
@@ -57,10 +47,42 @@ shop/service.py
 wirecheck: 6 errors, 1 warning, 1 info (2 files checked in 0.13s)
 ```
 
-Exit code `0` means no finding reached the configured threshold. A blocking finding returns
-`1`. A usage or configuration error returns `2`.
+Exit code `0` means clean, `1` means findings at or above your threshold, `2` means a usage error.
 
-## Use it with your agent
+### Do I need this if I run ruff and pyright?
+
+Keep them. They overlap on undefined names and bad calls in typed code. These need the diff, the
+repo's habits or the agent's own report, which a linter does not look at:
+
+| wirecheck asks | Rule |
+| --- | --- |
+| Three handlers are registered in `__init__.py`. Why not the fourth? | WC303 |
+| Does anything import this new module? | WC302 |
+| Did the agent skip or gut an existing test to get to green? | WC403 |
+| Is there code that behaves differently under pytest? | WC404 |
+| Did the tests run **after** the last edit, and did all of them run? | WC601, WC602 |
+
+## ✅ "All tests pass"
+
+The Claude Code hook reads the session log and compares the claim with what ran.
+
+| What happened | Verdict | Effect |
+| --- | --- | --- |
+| Tests passed after the last code edit | `backed` | none |
+| Tests passed, then the code changed again | `unbacked` | warning |
+| Only `pytest -k one` or a single test file ran | `unbacked` | warning |
+| The output says `1 failed`, even if `\| tail` hid the exit code | `contradicted` | blocks |
+| No test command ran at all | `contradicted` | blocks |
+| A subagent, an unknown script or cut-off output | `unknown` | none |
+
+It sees one session log. An edit made in your editor or a custom wrapper can escape it.
+Other claims ("added tests", "created `retry.py`", "no breaking changes") are checked against the diff:
+
+```bash
+wirecheck check --report summary.md
+```
+
+## 🔌 Use it with
 
 | Where | How |
 | --- | --- |
@@ -70,7 +92,30 @@ Exit code `0` means no finding reached the configured threshold. A blocking find
 | **Pull requests** | the GitHub Action annotates the diff and uploads SARIF to code scanning (below). |
 | **By hand** | `wirecheck check` (working tree vs `HEAD`), `--base origin/main`, `--staged`, `--format json|sarif|github|markdown`, or `--format gitlab` for GitLab Code Quality JSON. |
 
-Before the agent writes, give it the contract card for the task:
+<details>
+<summary><b>GitHub Action</b></summary>
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  wirecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # wirecheck diffs against the merge base
+      - uses: Naman-verma-02/wirecheck@v0
+        with:
+          fail-on: error
+```
+
+</details>
+
+<details>
+<summary><b>Give the agent the contracts before it writes</b></summary>
 
 ```bash
 wirecheck context "add a shipping handler"
@@ -97,26 +142,12 @@ shop/repo.py:
     def save(self, user, *, overwrite=False)
 ```
 
-### GitHub Action
+</details>
 
-```yaml
-on: pull_request
-permissions:
-  contents: read
-  security-events: write
-jobs:
-  wirecheck:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0   # wirecheck diffs against the merge base
-      - uses: Naman-verma-02/wirecheck@v0
-        with:
-          fail-on: error
-```
+## 📋 All rules
 
-## The contracts
+<details>
+<summary><b>29 rules in 6 families</b></summary>
 
 | Family | Rule | Catches |
 | --- | --- | --- |
@@ -144,56 +175,7 @@ jobs:
 | | WC602 contradicted-claim | "All tests pass" when no test ran in the session, or the last run after the final edit failed; "No breaking changes" while a changed signature breaks callers |
 | **Style** | WC501–WC507 | naming, `print` in a logging codebase, bare `except`, import style, missing paired test, docstrings and type hints (the last two off by default) |
 
-### Checking what the agent *says* it did
-
-`wirecheck check --report summary.md` (or `-` for stdin) reads the
-report, pulls out the claims that can be checked without a model, and holds each one against the
-diff. In the Claude Code Stop hook this happens automatically: the hook reads the transcript, so it
-also knows whether a test command ran **after the last edit** and whether it passed.
-
-```text
-$ wirecheck check --transcript session.jsonl
-<agent report>
-  <agent report>:5  WC602  error    report says "All tests pass." (tests pass), but the last test run after
-                                    the final edit failed: `pytest`
-      fix: Run the tests and report the real result.
-  <agent report>:1  WC601  warning  report says "Extract `_set_defaults()` helper" (a symbol was changed), but
-                                    `_set_defaults` appears in no added line of the change; the closest
-                                    added name is `_set_trv_defaults`
-      fix: Do the work the report describes, or correct the report.
-```
-
-### Read the evidence
-
-```bash
-wirecheck check --report summary.md --format json
-wirecheck check --transcript session.jsonl --format markdown
-```
-
-The text and Markdown reports show a verdict for each checkable statement. JSON includes
-a `claims` array with `claim.line`, `claim.text`, `claim.kind`, `status` and `evidence`.
-A report with no recognized claims produces an empty array. Ordinary code-only JSON
-keeps its original shape.
-
-| Verdict | How to read it | Default effect |
-| --- | --- | --- |
-| `backed` | Matching evidence appears in the change or test log | No finding |
-| `unknown` | Evidence is missing or inconclusive, such as a test run with no result | No finding |
-| `unbacked` | The expected evidence is absent, or tests preceded the last edit | WC601 warning |
-| `contradicted` | A test failed, no recognized test ran in the task, or an existing caller broke | WC602 error |
-
-A matching name in the diff does not prove the implementation works. A passing test
-summary only describes that run. Custom shell wrappers, edits made through the shell and
-test coverage outside the logged command can escape detection. Review `unknown` verdicts
-before relying on a summary. Use `--fail-on warning` to block on warnings too.
-
-### Evaluation of report claims
-
-The checker reads diff lines and paths across languages. It skips unchecked
-template boxes, plans, negations, problem sections, quotes and code. On 341 held-out agent PR
-descriptions it flagged 9 claims: 3 real mismatches, 0 true claims called false, 6 sentences it should
-not have read as claims (since fixed). The pre-registered precision target was **not** met; details
-and draft labels in [bench/results/claims_heldout.md](bench/results/claims_heldout.md).
+</details>
 
 `wirecheck explain` and `wirecheck explain --list` show each rule's ID, name, default
 severity and whether it is enabled by default. A finding can have a lower severity
@@ -203,84 +185,23 @@ Use `wirecheck explain WC105` or
 `wirecheck contracts` shows everything mined from your repo, with the evidence
 (support and confidence).
 
-## Precision first
+## 📊 Numbers
 
-A gate that cries wolf gets uninstalled, so wirecheck is built to stay silent when it
-cannot be sure:
+| Question | Result |
+| --- | --- |
+| False alarms on 240 held-out human commits (Django, FastAPI, pydantic and others) | 2 commits, 0.8% [0.2, 3.0] |
+| Agent pull requests with at least one error | 14 of 448 |
+| Were those errors real? | 21 of 21, but only after fixing 31 false alarms found on the same PRs |
+| Precision target for claims in PR descriptions | **not met**: 3 real of 9 flags on 341 PRs |
+| Speed, 1,000 modules, one changed file | 0.96 s cold, 0.54 s warm |
 
-* Anything that cannot be known statically (star imports, module `__getattr__`,
-  `setattr(self, ...)`, metaclasses, unknown decorators, external base classes, `**kwargs`,
-  `hasattr` guards, `except AttributeError`) makes a fact **unknown**, and unknown is silent.
-* Contracts are **mined, not imposed**: a convention is enforced only when the project
-  follows it consistently (default: 8+ examples, 80%+ of the time).
-* Only the change is judged, but against the whole project, so renames that break
-  untouched files are still caught.
+Labels were made by the author, not by an independent reviewer. Method, intervals and failures:
+[docs/EVALUATION.md](docs/EVALUATION.md).
 
-## Evaluation
+When wirecheck cannot be sure (star imports, `__getattr__`, metaclasses, `**kwargs`, unknown
+decorators), it stays silent.
 
-All numbers are reproducible with the scripts in [`bench/`](bench/README.md). Brackets are
-95% Wilson intervals.
-
-**False alarms on human commits.** Reviewed, merged commits from eight popular projects
-(requests, Flask, Click, HTTPX, FastAPI, pydantic, Django, Poetry) should almost never
-draw an error, so every error there is treated as a false alarm until shown otherwise.
-
-| set | commits | commits with an error | any finding |
-| --- | --- | --- | --- |
-| tuning set (used while fixing false alarms) | 240 | 0.0% [0.0, 1.6] (0) | 7.9% (19) |
-| held-out set (never looked at before this run) | 240 | 1.2% [0.4, 3.6] (3) | 10.4% (25) |
-
-Of the three held-out commits, one was right: a pydantic work-in-progress commit that
-deleted `pydantic/color.py` while `pydantic/v1/_hypothesis_plugin.py` still imported it,
-and removed `Field(include=...)` while six tests still passed it. The other two were false
-alarms (a Django test that makes a bad call on purpose inside `assertRaisesMessage(TypeError)`,
-and a pydantic line using a Python 3.15 builtin behind `# noqa: F821`). **Measured
-held-out false-alarm rate: 2 of 240 commits, 0.8% [0.2, 3.0].** Both patterns are fixed
-since, with regression tests, so that set is no longer held out.
-
-**Real agent pull requests.** 448 closed Python PRs by Copilot, Claude Code, Codex,
-Devin and Cursor (213 merged, 235 rejected), sampled with the agent identities used by the
-AIDev dataset. All 448 ran.
-
-| agent | PRs | PRs with an error |
-| --- | --- | --- |
-| Claude Code | 120 | 4 |
-| Codex | 84 | 5 |
-| Copilot | 120 | 2 |
-| Cursor | 58 | 2 |
-| Devin | 66 | 1 |
-| all | 448 | 14 (3.1% [1.9, 5.2]) |
-
-Every one of the 21 error findings was checked by hand in the source, and all 21 are real
-([labels](bench/results/labels_agent_prs.csv)). Some examples:
-
-* Two merged Cursor PRs to tree-sitter-analyzer build `Variable(value=...)` and
-  `Import(import_type=...)`, fields those classes do not have. The `TypeError` is caught by
-  an `except Exception`, so the extractor quietly returns nothing.
-* A Codex PR to iPhotron calls `_clamp` without importing it; the next PR added the import.
-* A Devin PR to agentops deletes `agentops.legacy.Session` while the tests still use it.
-* Codex PRs skip existing tests (marin, llm-subtrans) or branch on `PYTEST_CURRENT_TEST`
-  inside the product code (uv-secure).
-* Claude Code PRs add modules that nothing imports (OpenPipe ART, agentready).
-
-Read these numbers with two cautions. First, the precision is in-sample: on the first pass
-over these same PRs only 21 of 52 errors were real (40% [28, 54]); the 31 false alarms came
-from six patterns (monorepos with several packages of the same name, dependencies declared
-in sub-directories, extras and `.in`/`.lock` files, import names that differ from the
-package name, gettext's `_`, a CLI `test` sub-command), which are fixed and covered by
-tests. The held-out human commits above are the honest check on false alarms. Second,
-merged and rejected PRs were flagged at about the same rate (2.8% vs 3.4%, Fisher p = 0.79),
-so a flag does not predict rejection: reviewers merged some of these mistakes. Warnings
-were not hand-labelled. Full report: [bench/results](bench/results/README.md).
-
-**Adversarial suite.** An independent tester wrote 14 failing cases (5 false alarms on
-correct code, 9 misses); all are fixed and kept as regression tests.
-
-**Speed.** 1,000-module repo, one changed file: 0.96 s cold, 0.54 s warm. Django's
-2,000-commit history mines in 0.19 s. The Azure SDK for Python (44,000 `.py` files) takes
-about 3 minutes cold and 36 s warm, with a peak of about 5 GB of memory.
-
-## How it works
+## ⚙️ How it works
 
 ```
 repository ─► parser (ast) ─► project index (symbols, classes, calls, receiver types)
@@ -294,11 +215,10 @@ git diff ──► change set (added/removed/changed symbols and signatures)
                  CLI · Claude Code hooks · git hook · GitHub Action · MCP server
 ```
 
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The research behind every rule,
-and how wirecheck compares with code-graph tools, linters and type checkers:
-[docs/RESEARCH.md](docs/RESEARCH.md).
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Related work: [docs/RESEARCH.md](docs/RESEARCH.md).
 
-## Configuration
+<details>
+<summary><b>Configuration</b></summary>
 
 Everything works without configuration. To tune it, add to `pyproject.toml`:
 
@@ -315,7 +235,9 @@ min_support = 8
 
 Silence one line with `# wirecheck: ignore[WC105]` (or `# wirecheck: ignore`).
 
-## Limits
+</details>
+
+## 🚧 Limits
 
 * Python only for now; the checks run on a language-neutral index, and TypeScript is next.
 * Local type inference is intentionally shallow (`self`, annotations, constructor
@@ -325,10 +247,15 @@ Silence one line with `# wirecheck: ignore[WC105]` (or `# wirecheck: ignore`).
 * It checks that a change is grounded, wired, honest and consistent with the project. It
   does not decide whether the logic is right; tests do that.
 
-## Contributing
+## 🤝 Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). False-positive reports are the most valuable
 contribution of all.
+
+Thanks to the people whose pull requests are in wirecheck:
+[@HarshitSaini111](https://github.com/HarshitSaini111), [@Chandan-yad](https://github.com/Chandan-yad),
+[@A3GlS](https://github.com/A3GlS), [@Pybsama](https://github.com/Pybsama) and
+[@YanCrespilho](https://github.com/YanCrespilho).
 
 ## License
 

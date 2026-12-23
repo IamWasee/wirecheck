@@ -1,7 +1,7 @@
 # Results
 
 The reports here were produced with the scripts in `bench/` and are kept so the numbers in
-the main README can be checked.
+docs/EVALUATION.md can be checked.
 
 | file | what |
 | --- | --- |

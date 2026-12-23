@@ -88,7 +88,7 @@ Cursor and Claude Code; v5 holds 7.6M PRs up to 31 March 2026. A study of reject
 PRs (arXiv 2602.04226) found that 69% were closed with no stated reason, so "rejected"
 cannot be read as "wrong". wirecheck's evaluation therefore reports flag rates for merged
 and rejected PRs side by side and hand-labels a sample, instead of treating rejection as
-ground truth. See `bench/README.md` and the results in the main README.
+ground truth. See `bench/README.md` and `docs/EVALUATION.md`.
 
 ## 6. wirecheck's own measurements
 
@@ -103,6 +103,6 @@ ground truth. See `bench/README.md` and the results in the main README.
   findings hand-checked as real, in-sample after a first pass at 21 of 52. Flag rates for
   merged and rejected PRs do not differ (p = 0.79), which fits the finding above that
   rejection is a poor proxy for correctness.
-* Details, reports and labels: the main README's evaluation section and `bench/results/`.
+* Details, reports and labels: `docs/EVALUATION.md` and `bench/results/`.
 * **Speed**: warm check of a 1,000-module repository with one changed file: 0.54 s;
   cold: 0.96 s. Django's 2,000-commit history mines in 0.19 s (0.011 s cached).
