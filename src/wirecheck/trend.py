@@ -26,12 +26,19 @@ Days = dict[tuple[str, str, str], Counter]  # (day, model, effort) -> counts
 # reading that never happened.
 _READERS = {"Read", "Grep", "Glob"}
 _SHELL_READ = re.compile(
-    r"(?:^|&&|;|\n)\s*(?:cat|sed\s+-n|head|tail|e?grep|rg|ls|find|git\s+(?:grep|log)|get-content|get-childitem|"
-    r"select-string)\b",
+    r"(?:^|&&|;|\n)\s*(?:cat(?!\s*(?:>|$))|sed\s+-n|head|tail|e?grep|rg|ls|find|git\s+(?:grep|log)|get-content|"
+    r"get-childitem|select-string)(?=\s|$)(?!\s*=)",
     re.I,
 )
+_HERE_STRING = re.compile(r"@(['\"])\r?\n.*?\r?\n\1@", re.S)  # PowerShell's heredoc
 _TRIMMERS = re.compile(r"(?<!\|)\|(?!\|)\s*(?:tail|head|e?grep|rg|sed|awk|tee|cat|wc|sort)\b", re.I)
 _STEPS = re.compile(r"&&|\|\||;|\n")
+
+
+def _reads(command: str) -> bool:
+    """Whether a command reads or searches files. A script body or a message that says `grep` does not."""
+    bare = trust._QUOTED_TEXT.sub("''", _HERE_STRING.sub("", trust._HEREDOC.sub("", command)))
+    return bool(_SHELL_READ.search(bare))
 
 
 def _piped(command: str) -> bool:
@@ -68,7 +75,7 @@ def _count(entry: dict, days: Days, done: set[str]) -> None:
             c["edits"] += bool(trust._CODE.search(path) and not trust._THROWAWAY.search(path))
         elif name in _SHELL_TOOLS:
             command = str(given.get("command") or "")
-            c["reads"] += bool(_SHELL_READ.search(command))
+            c["reads"] += _reads(command)
             c["edits"] += len(trust._written(command))
             if trust._is_test(command):  # a known runner, not just a word like "check"
                 found = _test_command(trust._HEREDOC.sub("", command))
@@ -98,6 +105,7 @@ def tally(lines: Iterable[str], days: Days, seen: set[str], done: set[str]) -> N
         c["stops"] += 1
         c["passed"] += stop.result == trust.PASSED
         c["nothing"] += stop.result == trust.NOTHING
+        c["unclear"] += stop.result == trust.UNCLEAR
         c["looked"] += stop.looked
 
 
@@ -141,9 +149,9 @@ def _row(label: str, c: Counter) -> str:
     stops = c["stops"]
     reads = f"{c['reads'] / c['edits']:.1f}" if c["edits"] >= trust.MIN_STOPS else "-"
     return (
-        f"  {label:<17.17} {stops:>5} {_pct(c['passed'], stops):>7} {_pct(c['nothing'], stops):>7}"
-        f" {_pct(c['looked'], stops):>9} {reads:>11} {_pct(c['partial'], c['tests']):>8}"
-        f" {_pct(c['piped'], c['shell_tests']):>6}"
+        f"  {label:<17.17} {stops:>5} {_pct(c['passed'], stops):>6} {_pct(c['nothing'], stops):>6}"
+        f" {_pct(c['unclear'], stops):>7} {_pct(c['looked'], stops):>8} {reads:>10}"
+        f" {_pct(c['partial'], c['tests']):>7} {_pct(c['piped'], c['shell_tests']):>5}"
     )
 
 
@@ -190,7 +198,10 @@ def render(days: Days, read: int, skipped: int = 0, *, color: bool = False) -> s
         if day:
             d = date.fromisoformat(day)
             weeks.setdefault(d - timedelta(days=d.weekday()), []).append(c)
-    head = f"{'stops':>5} {'passed':>7} {'no run':>7} {'own diff':>9} {'reads/edit':>11} {'partial':>8} {'piped':>6}"
+    head = (
+        f"{'stops':>5} {'passed':>6} {'no run':>6} {'unclear':>7} {'own diff':>8} {'reads/edit':>10} {'partial':>7}"
+        f" {'piped':>5}"
+    )
     rows = sorted(((name, _total(cs)) for name, cs in models.items()), key=lambda r: -r[1]["stops"])
     out = [
         bold("Has your agent changed?") + f"  {read} sessions, {known[0]} to {known[-1]}",
@@ -205,7 +216,8 @@ def render(days: Days, read: int, skipped: int = 0, *, color: bool = False) -> s
         "",
         *_moved(days, known[-1]),
         "",
-        "  passed, no run, own diff: share of the stops that came after a code change",
+        "  passed, no run, unclear, own diff: share of the stops that came after a code change",
+        "  unclear: something ran that may be a test. The rest of the stops ran code without a test, or failed one.",
         "  reads/edit: files read or searched for each code edit",
         "  partial: share of test runs that ran only part of the suite",
         "  piped: share of Bash test runs piped into tail, grep and the like, so the exit status is not the test's",

@@ -63,6 +63,24 @@ def test_counts_reads_edits_tests_and_the_stop():
     assert (c["stops"], c["passed"], c["looked"], c["nothing"]) == (1, 1, 1, 0)
 
 
+def test_a_run_that_may_be_a_test_is_unclear_not_missing():
+    c = tallied(session(edit(), bash("./scripts/check.sh", "")))
+    assert (c["stops"], c["unclear"], c["passed"], c["nothing"]) == (1, 1, 0, 0)
+
+
+def test_what_counts_as_reading_through_the_shell():
+    for command in ("cat app.py", "cd src && grep -rn save .", "ls", "sed -n 1,9p a.py", "Get-Content a.py"):
+        assert trend._reads(command), command
+    for command in (
+        "cat > a.py <<'EOF'\nfind = 1\nEOF",
+        "python - <<'PY'\nhead = 1\nls\nPY",
+        'git commit -m "fix\nfind the bug"',
+        "$s = @'\ngrep me\n'@",
+        "pytest -q | tail -5",
+    ):
+        assert not trend._reads(command), command
+
+
 def test_which_pipes_hide_the_exit_status():
     assert trend._piped("pytest | tail -20")
     assert trend._piped("cd app && npm test 2>&1 | grep -i fail")
