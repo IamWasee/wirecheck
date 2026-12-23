@@ -126,13 +126,34 @@ def test_check_errors_exit_2(project, fake_engine, capsys):
     assert cli.main(["check", "--root", str(project / "missing")]) == 2
 
 
+def test_explain_lists_rules_with_defaults(capsys):
+    from wirecheck.config import ALL_RULES, DEFAULT_OFF
+
+    assert cli.main(["explain"]) == 0
+    listing = capsys.readouterr()
+    assert listing.err == ""
+    assert cli.main(["explain", "--list"]) == 0
+    assert capsys.readouterr() == listing
+
+    header, *lines = listing.out.splitlines()
+    assert "Default severity" in header and "Enabled by default" in header
+    rows = [line.split() for line in lines]
+    assert [(rid, name) for rid, name, _, _ in rows] == sorted(ALL_RULES.items())
+    assert {rid for rid, _, _, enabled in rows if enabled == "no"} == DEFAULT_OFF
+    assert ["WC105", "unknown-member", "error", "yes"] in rows
+    assert ["WC301", "orphan-symbol", "warning", "yes"] in rows
+    assert ["WC506", "docstring-drift", "info", "no"] in rows
+
+
 def test_explain(capsys, monkeypatch):
     from wirecheck import config
 
     monkeypatch.setattr(config, "ALL_RULES", {"WC105": "unknown-member"}, raising=False)
     monkeypatch.setattr(config, "RULE_DOCS", {"WC105": "A member that does not exist."}, raising=False)
-    assert cli.main(["explain", "wc105"]) == 0
+    assert cli.main(["explain", "WC105"]) == 0
     out = capsys.readouterr().out
+    assert cli.main(["explain", "wc105"]) == 0
+    assert capsys.readouterr().out == out
     assert out.startswith("WC105 unknown-member") and "does not exist" in out
     assert cli.main(["explain", "unknown-member"]) == 0
     assert cli.main(["explain", "WC999"]) == 2

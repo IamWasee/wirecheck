@@ -239,7 +239,7 @@ token budget. Short and specific on purpose: accuracy falls as context grows (Ch
 repository code (HYDRA, arXiv 2602.11671).
 
 ### J. CLI (`cli.py`)
-`demo`, `check`, `context`, `map`, `contracts`, `explain <rule>`, `install`, `hook`, `mcp`.
+`demo`, `check`, `context`, `map`, `contracts`, `explain [rule] [--list]`, `install`, `hook`, `mcp`.
 
 ### K. Integrations
 * **Claude Code**: `PostToolUse` hook after `Edit`/`Write` runs the fast per-file checks

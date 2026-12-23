@@ -122,6 +122,17 @@ ALL_RULES = {
     "WC602": "contradicted-claim",
 }
 
+# Baseline levels for the rule list. A check may lower the level for a particular
+# finding, and project settings can override it.
+DEFAULT_SEVERITY = {
+    **dict.fromkeys(("WC100", "WC101", "WC102", "WC103", "WC104", "WC105"), Severity.ERROR),
+    **dict.fromkeys(("WC201", "WC202", "WC203", "WC302", "WC303", "WC401", "WC403", "WC404", "WC602"), Severity.ERROR),
+    **dict.fromkeys(
+        ("WC301", "WC304", "WC306", "WC402", "WC501", "WC502", "WC503", "WC505", "WC601"), Severity.WARNING
+    ),
+    **dict.fromkeys(("WC305", "WC307", "WC504", "WC506", "WC507"), Severity.INFO),
+}
+
 DEFAULT_OFF = {"WC506", "WC507"}
 
 RULE_DOCS = {
