@@ -327,6 +327,27 @@ def test_wrapper_and_color_output(tmp_path):
     assert _test_result(tmp_path, "python -m pytest -q | tail", "\x1b[31m2 failed\x1b[0m") == "contradicted"
 
 
+def test_node_test_runner_output(tmp_path):
+    assert _test_result(tmp_path, "node --test", "\u2139 tests 14\n\u2139 pass 14\n\u2139 fail 0") == "backed"
+    assert _test_result(tmp_path, "node --test", "\u2139 tests 14\n\u2139 pass 13\n\u2139 fail 1") == "contradicted"
+
+
+def test_js_totals_decide_over_an_error_in_the_output(tmp_path):
+    noise = "ERROR could not reach the cache, going on\n"
+    vitest = " Test Files  9 passed (9)\n      Tests  137 passed (137)"
+    assert _test_result(tmp_path, "npx vitest run", noise + vitest) == "backed"
+    assert _test_result(tmp_path, "npx jest", noise + "Tests:       2 skipped, 12 passed, 14 total") == "backed"
+    assert _test_result(tmp_path, "npx vitest run", "      Tests  1 failed | 136 passed (137)") == "contradicted"
+
+
+@pytest.mark.parametrize(
+    "command", ["jest", "npx mocha", "vendor/bin/phpunit tests", "tox", "npm run build && npx jest"]
+)
+def test_every_known_runner_gets_past_the_quick_word_check(command):
+    assert C._test_command(command)[1]
+    assert C._test_command("npm run build") is None
+
+
 def test_missing_result_is_not_a_failure(tmp_path):
     t = _transcript(tmp_path, _user("check"), _tool("t", "Bash", {"command": "pytest"}), _say("All tests pass."))
     report, _, runs = C.read_transcript(t)
