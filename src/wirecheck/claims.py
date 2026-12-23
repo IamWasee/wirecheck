@@ -141,7 +141,7 @@ _ONE_TEST_FILE = re.compile(r"::|(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test)\.(?:py
 _PROSE = (".md", ".rst", ".txt", ".adoc")
 _TEST_FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|errors?|failures?)\b|^FAILED\b|^ERROR\b|test result: FAILED|"
-    r"^FAIL\b|^--- FAIL|^Failed!|^# fail [1-9]|\bAssertionError\b|\bnpm ERR!|exit code [1-9]|(?:Failures|Errors):\s*[1-9]",
+    r"^FAIL\b|^--- FAIL|^Failed!|^[#ℹ] fail [1-9]|\bAssertionError\b|\bnpm ERR!|exit code [1-9]|(?:Failures|Errors):\s*[1-9]",
     re.MULTILINE,
 )
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -150,9 +150,10 @@ _NO_TESTS = re.compile(r"\b(?:no tests (?:ran|found|collected)|ran 0 tests|0 pas
 _PYTEST_SUMMARY = re.compile(
     r"^=*\s*(\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b.*) in [\d.]+s", re.M
 )
+_JS_TOTALS = re.compile(r"^\s*Tests:?\s+(.*\b[1-9]\d* (?:passed|failed)\b.*)$", re.M)
 _TEST_PASSED = re.compile(
     r"\b[1-9]\d* (?:passed|passing|successes)\b|^OK(?:\s|$)|^ok\s+|^PASS\b|test result: ok|"
-    r"^Tests run: [1-9]\d*, Failures: 0, Errors: 0|^BUILD SUCCESS(?:FUL)?\b|^Passed!|^# pass [1-9]",
+    r"^Tests run: [1-9]\d*, Failures: 0, Errors: 0|^BUILD SUCCESS(?:FUL)?\b|^Passed!|^[#ℹ] pass [1-9]",
     re.MULTILINE,
 )
 _DRY_RUN = {"--version", "-V", "--help", "-h", "--collect-only", "--co", "--listTests", "--dry-run", "--no-run"}
@@ -205,6 +206,8 @@ def _test_outcome(text: str, is_error: bool, known: bool) -> bool | None:
         if re.search(r"\b[1-9]\d* (?:failed|errors?)\b", summaries[-1]):
             return False
         return True if re.search(r"\b[1-9]\d* passed\b", summaries[-1]) else None
+    if totals := _JS_TOTALS.findall(text):  # Jest and Vitest: their own count decides, not an "ERROR" in a log line
+        return not re.search(r"\b[1-9]\d* failed\b", totals[-1])
     if not known:  # its failure may have nothing to do with tests
         return None
     if _TEST_FAILED.search(text):

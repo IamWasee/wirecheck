@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +55,15 @@ _BUILD = re.compile(
 )
 _LOOKED = re.compile(r"\bgit\b[^|;&\n]*\s(?:diff|status|show)\b")
 _INTERRUPTED = "[Request interrupted"
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n(.*?)(?:^\s*\2\s*$|\Z)", re.S | re.M)
+_QUOTED_TEXT = re.compile(r"'[^']*\s[^']*'|\"[^\"]*\s[^\"]*\"")
+_SHELL_ARG = re.compile(
+    r"\b(?:bash|sh|zsh|pwsh|powershell)(?:\.exe)?\s+(?:-\w+\s+)*-\w*c\w*\s+(['\"])(.*?)\1", re.S | re.I
+)
+_INTERPRETER = re.compile(r"\b(?:python[\d.]*|py|node|deno|bun|tsx|ruby|php|bash|sh|powershell|pwsh)(?:\.exe)?\s", re.I)
+_WRITES = re.compile(r"\.write\(|\.write_text\(|writeFile|\.writelines\(")
+_REDIRECT = re.compile(r"(?<![0-9&>])>{1,2}\s*['\"]?([^\s'\"<>|;&]+)")
+_PATH_IN_CODE = re.compile(r"['\"]([^'\"\s]{1,200}\.\w{1,6})['\"]")
 _RESULT_ID = re.compile(r'"tool_use_id"\s*:\s*"([^"]+)"')
 
 
@@ -85,6 +95,8 @@ class State:
         self.result, self.looked = NOTHING, False
 
     def test(self, ok: bool | None) -> None:
+        if ok is None and self.result == PASSED:
+            return  # nothing was edited since that pass, so an unclear run takes nothing away
         self.result = UNCLEAR if ok is None else PASSED if ok else FAILED
         if ok is not False:
             self.changed = []
@@ -113,6 +125,9 @@ def follow(lines: Iterable[str], state: State, seen: set[str] | None = None) -> 
         if len(raw) > MAX_LINE:  # still count it as the answer to its call, judged by the end of the output
             if (m := _RESULT_ID.search(raw)) and m.group(1) in calls:
                 _answer(state, touched, *calls.pop(m.group(1)), raw[-8000:], False)
+            continue
+        # Most of a log is the text of files the agent read. Nothing here needs those answers.
+        if (ids := _RESULT_ID.findall(raw)) and not any(i in calls for i in ids):
             continue
         try:
             entry = json.loads(raw)
@@ -163,26 +178,73 @@ def _answer(state: State, touched: list[str], kind: str, what: str, output: str,
     if kind == "delegate":  # a subagent's word is not a test log
         state.test(None)
     elif kind == "shell":
-        _shell(state, what, output, failed)
+        _shell(state, touched, what, output, failed)
     elif not failed:
         state.edit(what)
         if what not in touched:
             touched.append(what)
 
 
-def _shell(state: State, command: str, output: str, failed: bool) -> None:
+def _is_test(command: str) -> bool | None:
+    """True for a known test runner, False for something named like a test, None for neither.
+
+    A commit message or a script body that mentions tests is not a test run.
+    """
+    bare = _HEREDOC.sub("", command)
+    for part in (bare, *(m.group(2) for m in _SHELL_ARG.finditer(bare))):
+        if (found := _test_command(part)) and found[1]:
+            return True
+    return False if _test_command(_QUOTED_TEXT.sub("''", bare)) else None
+
+
+def _written(command: str) -> list[str]:
+    """Code files a command writes itself: `cat > a.py`, or an inline script that opens and writes one."""
+    paths = [m.group(1) for m in _REDIRECT.finditer(_HEREDOC.sub("", command))]
+    if _WRITES.search(command):
+        paths += _PATH_IN_CODE.findall(command)
+    return [p for p in dict.fromkeys(paths) if _CODE.search(p) and not _THROWAWAY.search(p)]
+
+
+def _shell(state: State, touched: list[str], command: str, output: str, failed: bool) -> None:
+    written = _written(command)
+    for path in written:  # before the test check: "edit && pytest" tests the edit
+        state.edit(path)
+        if path not in touched:
+            touched.append(path)
     if _LOOKED.search(command):
         state.looked = True
-    if test := _test_command(command):
-        state.test(_test_outcome(_ANSI.sub("", output[-8000:]), failed, test[1]))
-    elif _SHELL_EDIT.search(command):  # which file it changed is unknown
-        state.looked = False
-        if state.result == PASSED:
-            state.result = UNCLEAR
-    elif state.result == NOTHING and (
-        _BUILD.search(command) or any(re.split(r"[\\/]", p)[-1] in command for p in state.changed)
-    ):
+    test = _is_test(command)
+    ran = _BUILD.search(command) or _uses(command, state.changed)
+    if test or (test is False and not ran):
+        # A run with the change stashed is a check of the test, not of the change.
+        ok = None if "git stash" in command else _test_outcome(_ANSI.sub("", output[-8000:]), failed, test)
+        state.test(ok)
+    elif written:
+        # `cat > a.py <<EOF ... EOF; python a.py` writes the file and runs it in one go.
+        if _uses(_REDIRECT.sub("", _HEREDOC.sub("", command)), written):
+            state.result = RAN
+    elif _SHELL_EDIT.search(bare := _QUOTED_TEXT.sub("''", _HEREDOC.sub("", command))):
+        # Which file it changed is hard to know. Without a code file in the command it was prose or config.
+        if any(_CODE.search(w.strip("'\"")) for w in bare.split()):
+            state.looked = False
+            if state.result == PASSED:
+                state.result = UNCLEAR
+    elif ran and state.result == NOTHING:
         state.result = RAN
+
+
+def _uses(command: str, changed: list[str]) -> bool:
+    """Whether a command runs one of the changed files, by file name or by module name."""
+    if not _INTERPRETER.search(command):
+        return False
+    for path in changed:
+        name = re.split(r"[\\/]", path)[-1]
+        stem = name.split(".")[0]
+        if "test" in name.lower():  # running a test file by hand: leave it to the test check
+            continue
+        if name in command or (len(stem) > 3 and re.search(rf"\b{re.escape(stem)}\b", command)):
+            return True
+    return False
 
 
 # -------------------------------------------------------------------- report
@@ -190,14 +252,15 @@ def log_root() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
 
 
-def read_logs(root: Path, since: str = "") -> tuple[list[Stop], int]:
-    """Every stop in every main session under `root`, and the number of sessions read."""
+def read_logs(root: Path, days: int = 0) -> tuple[list[Stop], int]:
+    """Every stop in the main sessions under `root` (of the last `days` days, if given), and how many sessions."""
+    start = time.time() - days * 86400 if days else 0.0
+    since = time.strftime("%Y-%m-%d", time.gmtime(start)) if days else ""
     seen: set[str] = set()
     stops: list[Stop] = []
     sessions = 0
-    for path in sorted(
-        (p for p in root.rglob("*.jsonl") if "subagents" not in p.parts), key=lambda p: p.stat().st_mtime
-    ):
+    logs = [(p.stat().st_mtime, p) for p in root.rglob("*.jsonl") if "subagents" not in p.parts]
+    for _, path in sorted(x for x in logs if x[0] >= start):
         try:
             with path.open(encoding="utf-8-sig", errors="replace") as fh:
                 stops.extend(s for s in follow(fh, State(), seen) if s.day >= since)
@@ -295,7 +358,7 @@ def waiting_here(root: Path, project: Path) -> list[str]:
     out = []
     for p in current(logs[-1]).changed if logs else []:
         try:
-            out.append(Path(p).resolve().relative_to(project).as_posix())
+            out.append((project / p).resolve().relative_to(project).as_posix())
         except (ValueError, OSError):
             continue  # a file of another project
     return [p for p in out if (project / p).exists()]

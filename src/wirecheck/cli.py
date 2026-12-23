@@ -257,13 +257,46 @@ def cmd_explain(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_trust(args: argparse.Namespace) -> int:
+    from . import trust
+
+    root = trust.log_root()
+    if not root.is_dir():
+        raise UsageError(f"no Claude Code logs in {root}; use Claude Code for a while, then come back")
+    print("wirecheck: reading your Claude Code logs, on this machine only ...", file=sys.stderr)
+    stops, sessions = trust.read_logs(root, args.days)
+    waiting = trust.waiting_here(root, _root(None))
+    try:
+        "█✓".encode(sys.stdout.encoding or "ascii")
+        fill = "█"
+    except UnicodeEncodeError:
+        fill = "#"
+    sys.stdout.write(trust.render(stops, sessions, waiting, color=_use_color(args, sys.stdout), fill=fill))
+    return EXIT_OK
+
+
+def cmd_statusline(args: argparse.Namespace) -> int:
+    from . import trust
+
+    try:  # a status line must never break the bar it lives in
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")
+        line = trust.status_line(data if isinstance(data, dict) else {}, color="NO_COLOR" not in os.environ)
+        sys.stdout.buffer.write((line + "\n").encode("utf-8") if line else b"")
+    except Exception:  # noqa: BLE001
+        if os.environ.get("WIRECHECK_DEBUG"):
+            raise
+    return EXIT_OK
+
+
 def cmd_install(args: argparse.Namespace) -> int:
-    from .hooks import install_claude, install_git
+    from .hooks import install_claude, install_git, install_statusline
 
     root = _root(args.root)
     try:
         if args.target == "claude":
             res = install_claude(root)
+        elif args.target == "statusline":
+            res = install_statusline()
         else:
             res = install_git(root, force=args.force)
     except (ValueError, FileExistsError) as exc:
@@ -344,8 +377,15 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--list", dest="list_rules", action="store_true", help="list all rules and their defaults")
     e.set_defaults(func=cmd_explain)
 
-    i = sub.add_parser("install", help="install the Claude Code hooks or the git pre-commit hook")
-    i.add_argument("target", choices=("claude", "git"))
+    t = sub.add_parser("trust", help='can you trust "done"? answered from your Claude Code logs (the default command)')
+    t.add_argument("--days", type=positive_int, default=30, help="how far back to look (default 30)")
+    t.set_defaults(func=cmd_trust, color=None)
+
+    b = sub.add_parser("statusline", help="run as Claude Code's status line (reads its JSON on stdin)")
+    b.set_defaults(func=cmd_statusline)
+
+    i = sub.add_parser("install", help="install the Claude Code hooks, its status line or the git pre-commit hook")
+    i.add_argument("target", choices=("claude", "statusline", "git"))
     i.add_argument("--force", action="store_true", help="git: replace an existing pre-commit hook")
     add_root(i)
     i.set_defaults(func=cmd_install)
@@ -366,8 +406,12 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:  # argparse: --help/--version exit 0, usage errors exit 2
         return int(exc.code or 0) if isinstance(exc.code, int) else EXIT_ERROR
     if not getattr(args, "func", None):
-        parser.print_help(sys.stderr)
-        return EXIT_ERROR
+        from .trust import log_root
+
+        if not log_root().is_dir():
+            parser.print_help(sys.stderr)
+            return EXIT_ERROR
+        args = parser.parse_args(["trust"])
     try:
         return args.func(args)
     except UsageError as exc:
