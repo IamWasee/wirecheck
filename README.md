@@ -318,7 +318,16 @@ severity = { WC304 = "info" }
 entry_points = ["myapp/plugins/*"]      # files loaded by a framework, never "unwired"
 min_confidence = 0.8
 min_support = 8
+source_roots = ["src"]                  # folders holding top level packages; leave out to detect them
+exclude = ["generated/*"]               # paths to skip entirely
+tests = ["spec/*"]                      # extra paths to treat as tests
+decorated_is_wired = true               # a decorated function counts as registered; set false to report it
+known_packages = ["mycompany_lib"]      # import names to always accept, for WC102
 ```
+
+`exclude`, `entry_points` and `tests` add to the built in defaults. They do
+not replace them, so the usual folders such as `.venv` and `tests` stay
+covered when you add your own.
 
 Silence one line with `# wirecheck: ignore[WC105]` (or `# wirecheck: ignore`).
 
