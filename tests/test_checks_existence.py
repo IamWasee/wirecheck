@@ -84,6 +84,58 @@ def test_wc101_silent_for_star_import_module(repo):
     assert not findings_for(repo.check(), "WC101")
 
 
+def test_wc101_importlib_import_module_of_missing_module(repo):
+    repo.write(
+        {
+            "app/api.py": """
+                import importlib
+
+                importlib.import_module("app.users")
+                importlib.import_module("app.userz")
+            """
+        }
+    )
+    (f,) = findings_for(repo.check(), "WC101")
+    assert "`app.userz` is not a module in this project" in f.message
+    assert "users" in f.hint
+    assert f.line == 4
+
+
+def test_wc101_import_module_exposed_directly_is_checked(repo):
+    repo.write(
+        {
+            "app/api.py": """
+                from importlib import import_module
+
+                import_module("app.missing")
+            """
+        }
+    )
+    (f,) = findings_for(repo.check(), "WC101")
+    assert "`app.missing` is not a module in this project" in f.message
+
+
+def test_wc101_silent_for_importlib_dynamic_relative_try_and_external_names(repo):
+    repo.write(
+        {
+            "app/api.py": """
+                import importlib
+
+                name = "app.helpr"
+                importlib.import_module(name)
+                importlib.import_module(".helper")
+                importlib.import_module("app.users")
+                importlib.import_module("os.path")
+                try:
+                    importlib.import_module("app.missing")
+                except ImportError:
+                    pass
+            """
+        }
+    )
+    assert not findings_for(repo.check(), "WC101")
+
+
 # WC102 ------------------------------------------------------------------------------
 def test_wc102_hallucinated_package(repo):
     repo.write({"app/api.py": "import fastjsonxyz_not_real\n"})

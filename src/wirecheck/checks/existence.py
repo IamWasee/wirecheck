@@ -210,6 +210,30 @@ def unresolved_imports(ctx: CheckContext) -> Iterator[Finding]:
                     f"{imp.module}.{imp.name}",
                 )
 
+        for dynamic in m.dynamic_import_calls:
+            if dynamic.in_try or not ctx.is_new_line(m, dynamic.line):
+                continue
+            module = dynamic.module
+            if not idx.is_project_module(module) or idx.resolve(module) is not None:
+                continue
+            parent_name, _, last = module.rpartition(".")
+            parent = idx.resolve(parent_name) if parent_name else None
+            if parent is not None and idx.module_defines(parent, last) is not False:
+                continue
+            if any(n.startswith(module + ".") for n in idx.modules):
+                continue
+            if unknowable_module(ctx, module):
+                continue
+            yield finding(
+                "WC101",
+                Severity.ERROR,
+                m,
+                dynamic.line,
+                f"`{module}` is not a module in this project",
+                did_you_mean(last, _children(ctx, parent_name)) or "Run `wirecheck map` to see the modules.",
+                module,
+            )
+
 
 def _tops_imported_before(ctx: CheckContext) -> set[str]:
     """Top-level names that code outside this change already imports (absolute imports only)."""
