@@ -162,13 +162,16 @@ def annotation_type(node: ast.expr | None) -> str:
 
 
 def constructor_type(value: ast.expr | None) -> str:
-    """`Foo(...)` or `pkg.Foo(...)` → "Foo"/"pkg.Foo" when it looks like a class call."""
+    """`Foo(...)` or `pkg.Foo(...)` → "Foo"/"pkg.Foo" when it looks like a class call.
+
+    `DB(...)` may be a class or a constant; `ProjectIndex.resolve_type` keeps project classes only.
+    """
     if isinstance(value, ast.Await):
         return ""
     if isinstance(value, ast.Call):
         name = dotted(value.func)
         last = name.rsplit(".", 1)[-1]
-        if name and last[:1].isupper() and not last.isupper():
+        if last[:1].isupper():
             return name
     return ""
 
