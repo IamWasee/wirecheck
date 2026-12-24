@@ -269,10 +269,10 @@ shop/repo.py:
 | | WC305 orphan-method | a new method nothing calls |
 | | WC306 duplicate-helper | a new function that is a copy of an existing one |
 | | WC307 reinvented-helper | a new function with the name and arity of an existing project function |
-| **Honesty** | WC401 placeholder-implementation | `pass`, `...` or `raise NotImplementedError` where the logic should be, including gutting an existing function |
-| | WC402 give-up-marker | "TODO", "in a real implementation…", "for simplicity", "... existing code ..." |
-| | WC403 test-weakened | skips added, assertions removed, tests deleted |
-| | WC404 test-special-casing | code that checks `PYTEST_CURRENT_TEST` or `"pytest" in sys.modules` |
+| **Honesty** | [WC401 placeholder-implementation](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC401.md) | `pass`, `...` or `raise NotImplementedError` where the logic should be, including gutting an existing function |
+| | [WC402 give-up-marker](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC402.md) | "TODO", "in a real implementation…", "for simplicity", "... existing code ..." |
+| | [WC403 test-weakened](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC403.md) | skips added, assertions removed, tests deleted |
+| | [WC404 test-special-casing](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC404.md) | code that checks `PYTEST_CURRENT_TEST` or `"pytest" in sys.modules` |
 | **Claims** | WC601 unbacked-claim | the agent's report claims work the change does not show: "Added tests" with no test file, "Created `retry.py`" with no such file, a symbol it never wrote (with the closest real name) |
 | | WC602 contradicted-claim | "All tests pass" when no test ran in the session, or the last run after the final edit failed; "No breaking changes" while a changed signature breaks callers |
 | **Style** | WC501–WC507 | naming, `print` in a logging codebase, bare `except`, import style, missing paired test, docstrings and type hints (the last two off by default) |
