@@ -64,7 +64,7 @@ def syntax_errors(ctx: CheckContext) -> Iterator[Finding]:
     """WC100: changed files that Python cannot parse (nothing else can be checked in them)."""
     for path in ctx.changes.changed_files:
         m = ctx.index.module_at(path)
-        if m is None or not m.parse_error:
+        if m is None or not m.parse_error or ctx.is_test_data(path):
             continue
         base = ctx.base_modules.get(path)
         line = m.parse_error_line or 1

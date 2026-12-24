@@ -135,9 +135,52 @@ def _atomic_write(path: Path, text: str, mode: int | None = None) -> None:
         raise
 
 
+def _remember_start(root: Path, session: str) -> None:
+    """Note where HEAD was at the first edit, so the final gate also sees what the agent commits after it."""
+    state = _load_state(root)
+    entry = state.get(session) if isinstance(state.get(session), dict) else {}
+    if "base" in entry:
+        return
+    out = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True, text=True, timeout=15
+    )
+    if out.returncode == 0:
+        state[session] = {**entry, "base": out.stdout.strip()}
+        _save_state(root, state)
+
+
+def _start_of_work(root: Path, session: str) -> str | None:
+    """The commit from before the agent's own commits, or None when HEAD is the right base.
+
+    Only plain commits may lie in between. After a pull, rebase, merge or checkout of another
+    commit the difference would hold other people's work, and that must never block the agent.
+    """
+    entry = _load_state(root).get(session)
+    base = entry.get("base") if isinstance(entry, dict) else None
+    if not base:
+        return None
+    out = subprocess.run(
+        ["git", "-C", str(root), "reflog", "show", "-n", "200", "--format=%H %gs", "HEAD", "--"],
+        capture_output=True,
+        timeout=15,
+    )
+    moves = [line.partition(" ") for line in out.stdout.decode("utf-8", "replace").splitlines()]
+    for i, (commit, _, action) in enumerate(moves):
+        if commit == base:
+            return base if i else None
+        moved = i + 1 >= len(moves) or moves[i + 1][0] != commit  # `git switch -c` moves nothing
+        if moved and not action.startswith(("commit:", "commit (amend):")):
+            return None
+    return None
+
+
 # ------------------------------------------------------------- hook runners
+def _session(payload: dict, prefix: str = "", key: str = "session_id") -> str:
+    return f"{prefix}{payload.get(key) or ''}"
+
+
 def _full_gate(payload: dict, message: Any, transcript: Any, make_payload: Any, session: str) -> dict | None:
-    """Full gate on the working tree vs HEAD, shared by Claude Stop and Gemini AfterAgent.
+    """Full gate on what the agent changed, committed or not, shared by Claude Stop and Gemini AfterAgent.
 
     None lets the agent finish. The loop guard lets it finish anyway when it already
     retried once because of exactly these findings and could not resolve them.
@@ -146,8 +189,10 @@ def _full_gate(payload: dict, message: Any, transcript: Any, make_payload: Any, 
 
     root = find_repo_root(payload.get("cwd") or os.getcwd())
     threshold = _fail_on(root)
+    base = _start_of_work(root, session)
     result = engine.run_check(
         root,
+        base,
         include_contracts=False,
         report=message if isinstance(message, str) else None,
         transcript=transcript if transcript and Path(transcript).is_file() else None,
@@ -169,10 +214,10 @@ def _full_gate(payload: dict, message: Any, transcript: Any, make_payload: Any, 
         return {
             "systemMessage": (
                 f"wirecheck: {n} finding(s) remain unresolved after one retry; allowing stop. "
-                f"Run `wirecheck check` to review them."
+                f"Run `wirecheck check{f' --base {base[:12]}' if base else ''}` to review them."
             )
         }
-    state[session] = {"fingerprint": fp}
+    state[session] = {**previous, "fingerprint": fp}
     _save_state(root, state)
     return out
 
@@ -186,7 +231,7 @@ def claude_stop(payload: dict) -> dict | None:
         payload.get("last_assistant_message"),
         payload.get("transcript_path"),
         report.claude_stop_payload,
-        str(payload.get("session_id") or ""),
+        _session(payload),
     )
 
 
@@ -205,11 +250,11 @@ def gemini_after_agent(payload: dict) -> dict | None:
         payload.get("prompt_response"),
         None,
         report.gemini_after_agent_payload,
-        f"gemini:{payload.get('session_id') or ''}",
+        _session(payload, "gemini:"),
     )
 
 
-def _post_tool(payload: dict, make_payload: Any) -> dict | None:
+def _post_tool(payload: dict, make_payload: Any, session: str) -> dict | None:
     """Fast per-file check of the file a file-writing tool just touched."""
     tool_input = payload.get("tool_input") or {}
     file_path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
@@ -229,6 +274,8 @@ def _post_tool(payload: dict, make_payload: Any) -> dict | None:
     rel = target.relative_to(root).as_posix()
     from . import engine
 
+    _remember_start(root, session)
+
     result = engine.run_check(root, paths=[rel], rules=set(engine.FAST_RULES), include_contracts=False)
     return make_payload(result)
 
@@ -237,14 +284,14 @@ def claude_post_tool(payload: dict) -> dict | None:
     """Fast check after a Claude Code Edit/Write/MultiEdit."""
     from . import report
 
-    return _post_tool(payload, report.claude_post_tool_payload)
+    return _post_tool(payload, report.claude_post_tool_payload, _session(payload))
 
 
 def gemini_after_tool(payload: dict) -> dict | None:
     """Fast check after a Gemini CLI write_file/replace."""
     from . import report
 
-    return _post_tool(payload, report.gemini_after_tool_payload)
+    return _post_tool(payload, report.gemini_after_tool_payload, _session(payload, "gemini:"))
 
 
 def _cursor_workspace(payload: dict) -> Path:
@@ -257,15 +304,20 @@ def _cursor_workspace(payload: dict) -> Path:
 
 
 def cursor_stop(payload: dict) -> dict | None:
-    """Full gate on the working tree vs HEAD. None lets Cursor stop."""
+    """Full gate on what the agent changed, committed or not. None lets Cursor stop."""
     if payload.get("status") in ("aborted", "error"):
         return None
     from . import engine, report
 
     root = find_repo_root(_cursor_workspace(payload))
     threshold = _fail_on(root)
-    result = engine.run_check(root, include_contracts=False)
-    return report.cursor_stop_payload(result, threshold)
+    session = _session(payload, "cursor:", "conversation_id")
+    result = engine.run_check(root, _start_of_work(root, session), include_contracts=False)
+    out = report.cursor_stop_payload(result, threshold)
+    state = _load_state(root)
+    if out is None and state.pop(session, None) is not None:
+        _save_state(root, state)
+    return out
 
 
 def cursor_after_file_edit(payload: dict) -> dict | None:
@@ -273,7 +325,7 @@ def cursor_after_file_edit(payload: dict) -> dict | None:
     from . import report
 
     edit = {"cwd": str(_cursor_workspace(payload)), "tool_input": {"file_path": payload.get("file_path")}}
-    return _post_tool(edit, report.cursor_after_file_edit_payload)
+    return _post_tool(edit, report.cursor_after_file_edit_payload, _session(payload, "cursor:", "conversation_id"))
 
 
 HOOKS = {
@@ -319,6 +371,8 @@ class InstallResult:
 
 def wirecheck_command() -> str:
     """How hooks should invoke wirecheck: the console script if on PATH, else this Python."""
+    if "archive-v0" in Path(sys.prefix).parts:  # `uvx`: its console script is on PATH only while it runs
+        return "uvx wirecheck"
     exe = shutil.which("wirecheck")
     if exe:
         return "wirecheck"

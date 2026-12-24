@@ -162,7 +162,7 @@ Other claims ("added tests", "created `retry.py`", "no breaking changes") are ch
 
 | Where | How |
 | --- | --- |
-| **Claude Code, Gemini CLI, Cursor** | `wirecheck install claude`, `gemini` or `cursor`: a fast check after every edit, and a full one before the agent stops. Cursor is asked to fix the errors only once. |
+| **Claude Code, Gemini CLI, Cursor** | `wirecheck install claude`, `gemini` or `cursor`: a fast check after every edit, and a full one before the agent stops, also of what it has committed. Cursor is asked to fix the errors only once. |
 | **Codex and other MCP clients** | `wirecheck mcp`: four tools (check, context, contracts, lookup) |
 | **Git** | `wirecheck install git`, or the pre-commit framework (below): checks what you commit |
 | **Pull requests** | the GitHub Action (below): marks the lines and uploads SARIF |
@@ -329,6 +329,8 @@ Silence one line with `# wirecheck: ignore[WC105]` (or `# wirecheck: ignore`).
 * Python only for now. TypeScript is next: [the design](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/TYPESCRIPT.md).
 * It does not decide whether the logic is right. Tests do that.
 * It does not replace a type checker. Types are followed only in simple cases.
+* The hooks notice an agent's commits only when it edited a file with its edit tool first. After a pull, merge or
+  rebase they check only what is not committed yet, so that other people's work never blocks the agent.
 * The trust report and `trend` read Claude Code logs only. They know that a test ran, not whether it covers the
   change, and they cannot see tests you ran yourself.
 * Very large monorepos are slow on the first run. The Azure SDK took about 3 minutes and 5 GB; memory use was

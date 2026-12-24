@@ -28,7 +28,7 @@ def naming_drift(ctx: CheckContext) -> Iterator[Finding]:
                     Severity.WARNING,
                     m,
                     sym.line,
-                    f"{sym.kind} `{sym.name}` is {style}, but this project names {sym.kind}s in {conv.value} "
+                    f"{sym.kind} `{sym.name}` is {style}, but this project writes {sym.kind} names in {conv.value} "
                     f"({conv.confidence:.0%} of {conv.support})",
                     "Rename it to match the project's style.",
                     sym.qualname,

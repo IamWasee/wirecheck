@@ -359,3 +359,13 @@ def test_mixin_enums_and_suppressed_attribute_errors_are_silent(tmp_path):
         }
     )
     assert [f.message.split(":")[0] for f in findings_for(repo.check(), "WC105")] == ["`m.nope`"]
+
+
+def test_python_files_that_are_test_data_are_not_judged(tmp_path):
+    repo = Repo(tmp_path).write({"app/__init__.py": "", "app/a.py": "X = 1\n"}).commit()
+    case = "import nothing_real_xyz\nfirst = second(self)\n"
+    repo.write({"tests/data/cases/a.py": case, "tests/data/broken.py": "def (:\n"})
+    assert not [f for f in repo.check().findings if f.severity.value == "error"]
+    # A folder that is imported as a package holds code, and so does `data` outside the tests.
+    repo.write({"tests/data/__init__.py": "", "tests/data/b.py": case, "app/data/c.py": case})
+    assert {f.path for f in findings_for(repo.check(), "WC104")} == {"tests/data/b.py", "app/data/c.py"}

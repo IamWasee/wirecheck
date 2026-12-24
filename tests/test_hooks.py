@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import wirecheck
+from helpers_repo import Repo
 from wirecheck import hooks
 from wirecheck.model import Finding, Severity
 
@@ -497,3 +498,100 @@ def test_stop_reads_utf8_with_cp1252_stdin(repo):
     result = json.loads(proc.stdout)
     assert result["decision"] == "block"
     assert "wirecheck_missing_package_xyz" in result["reason"]
+
+
+BASE = {
+    "shop/__init__.py": "",
+    "shop/ship.py": "def fee(*, express=False):\n    return 5\n",
+    "tests/test_ship.py": "from shop.ship import fee\n\n\ndef test_fee():\n    assert fee() == 5\n",
+}
+BAD = "from shop.ship import fee\n\n\ndef quote():\n    return fee(rush=True)\n"
+AGENTS = {
+    "claude": (hooks.claude_post_tool, hooks.claude_stop),
+    "gemini": (hooks.gemini_after_tool, hooks.gemini_after_agent),
+    "cursor": (hooks.cursor_after_file_edit, hooks.cursor_stop),
+}
+
+
+def _agent(repo, name="claude", session="s1"):
+    """The two hooks of an agent: after an edit of shop/quote.py, and at the end."""
+    path = str(repo.root / "shop/quote.py")
+    payload = {
+        "session_id": session,
+        "conversation_id": session,
+        "cwd": str(repo.root),
+        "file_path": path,
+        "tool_input": {"file_path": path},
+    }
+    after_edit, stop = AGENTS[name]
+    return lambda: after_edit(payload), lambda **kw: stop({**payload, **kw})
+
+
+@pytest.mark.parametrize("name", AGENTS)
+def test_stop_checks_what_the_agent_committed(tmp_path, name):
+    repo = Repo(tmp_path).write(BASE).commit()
+    edited, stop = _agent(repo, name)
+    repo.write({"shop/quote.py": BAD})
+    edited()
+    repo.git("switch", "-q", "-c", "feature")
+    repo.commit("add quote")
+    repo.write({"shop/more.py": "X = 1\n"}).commit("more")
+    assert "rush" in json.dumps(stop())
+
+    if name != "cursor":  # it has its own loop limit
+        assert "wirecheck check --base" in stop(stop_hook_active=True)["systemMessage"]
+        edited()  # the user sends it back to work
+
+    # Fixed in one more commit: the agent may stop, and the next task starts from there.
+    repo.write({"shop/quote.py": BAD.replace("rush", "express")}).commit("fix")
+    assert "rush" not in json.dumps(stop())
+    assert hooks._start_of_work(repo.root, "s1") is None
+
+
+@pytest.mark.parametrize("move", ["merge", "checkout", "rebase"])
+def test_stop_never_blames_the_agent_for_commits_of_others(tmp_path, move):
+    repo = Repo(tmp_path).write(BASE).commit()
+    repo.git("switch", "-q", "-c", "other")
+    repo.write({"shop/theirs.py": BAD}).commit("not the agent")
+    repo.git("switch", "-q", "main")
+    edited, stop = _agent(repo)
+    repo.write(
+        {"shop/quote.py": "def quote():\n    return 1\n", "tests/test_quote.py": "from shop.quote import quote\n"}
+    )
+    edited()
+    repo.commit("add quote")
+    repo.git(
+        *{"merge": ("merge", "-q", "--no-edit"), "checkout": ("checkout", "-q"), "rebase": ("rebase", "-q")}[move],
+        "other",
+    )
+    assert stop() is None
+
+
+def test_stop_needs_no_edit_and_no_commit_to_work(tmp_path):
+    repo = Repo(tmp_path).write(BASE)
+    edited, stop = _agent(repo)
+    repo.write({"shop/quote.py": BAD})
+    edited()  # no commit exists yet
+    assert "rush" in json.dumps(stop())
+    repo.commit()
+    assert _agent(repo, session="other session")[1]() is None
+
+
+def test_committed_tests_back_the_report(tmp_path):
+    repo = Repo(tmp_path).write(BASE).commit()
+    edited, stop = _agent(repo)
+    repo.write(
+        {"shop/quote.py": BAD, "tests/test_quote.py": "from shop.quote import quote\n\n\ndef test_q():\n    quote()\n"}
+    )
+    edited()
+    repo.commit("add quote")
+    out = json.dumps(stop(last_assistant_message="Added tests for quote."))
+    assert "rush" in out and "WC601" not in out
+
+
+def test_uvx_writes_a_command_that_still_exists_later(monkeypatch):
+    monkeypatch.setattr(hooks.shutil, "which", lambda name: "/cache/archive-v0/x/bin/wirecheck")
+    monkeypatch.setattr(hooks.sys, "prefix", "/cache/archive-v0/x")
+    assert hooks.wirecheck_command() == "uvx wirecheck"
+    monkeypatch.setattr(hooks.sys, "prefix", "/home/me/venv")
+    assert hooks.wirecheck_command() == "wirecheck"

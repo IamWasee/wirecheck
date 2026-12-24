@@ -86,6 +86,8 @@ def summary_line(result: Any) -> str:
     dur = float(getattr(result, "duration_s", 0.0) or 0.0)
     where = f"{files} file{'s' if files != 1 else ''} checked in {dur:.2f}s"
     if not any(c.values()):
+        if not files and not getattr(result, "claim_verdicts", None) and not result.stats.get("deleted_files"):
+            return "wirecheck: no findings, because no Python file changed (to check commits, use --base)"
         return f"wirecheck: no findings ({where})"
     parts = ", ".join(_plural(c[s.value], s.value) for s in _SEVERITY_ORDER)
     return f"wirecheck: {parts} ({where})"
@@ -435,7 +437,7 @@ def _stop_payload(result: Any, fail_on: Severity | str, decision: str) -> dict |
     n = len(blocking)
     intro = (
         f"Do not finish yet. wirecheck checked your change against this repository's own code and found "
-        f"{n} problem{'s' if n != 1 else ''} that break its contracts (code that does not exist, wrong "
+        f"{n} problem{'s' if n != 1 else ''} that break{'s' if n == 1 else ''} its contracts (code that does not exist, wrong "
         f"signatures, unwired or placeholder code). Each item states what is wrong and the ground truth "
         f"taken from the repository:"
     )
