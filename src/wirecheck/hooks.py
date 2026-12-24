@@ -297,22 +297,53 @@ def _has_command(entries: Any, needle: str) -> bool:
     return False
 
 
+def _read_settings(path: Path) -> tuple[dict, str | None]:
+    """A Claude Code settings file as data, with its original text when there is one."""
+    if not path.exists():
+        return {}, None
+    original = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(original) if original.strip() else {}
+    except ValueError as exc:
+        raise ValueError(f"{path} is not valid JSON ({exc}); fix it or remove it first") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} does not contain a JSON object")
+    return data, original
+
+
+def _save_settings(path: Path, data: dict, original: str | None) -> Path | None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = None
+    if original is not None:
+        backup = path.with_name(path.name + ".bak")
+        _atomic_write(backup, original)
+    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+    return backup
+
+
+def install_statusline(home: Path | None = None, command: str | None = None) -> InstallResult:
+    """Show the test state in Claude Code's status bar, in every project. Never replaces a status line."""
+    command = f"{command or wirecheck_command()} statusline"
+    path = (home or Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")) / "settings.json"
+    data, original = _read_settings(path)
+    now = data.get("statusLine")
+    if now:
+        if isinstance(now, dict) and "wirecheck" in str(now.get("command", "")):
+            return InstallResult(path, False, f"the wirecheck status line is already in {path}")
+        raise ValueError(
+            f"{path} already has a status line, which was left alone. "
+            f"To show both, have your script pass its stdin to `{command}` and print the answer."
+        )
+    data["statusLine"] = {"type": "command", "command": command}
+    backup = _save_settings(path, data, original)
+    return InstallResult(path, True, f"added the status line to {path}", backup)
+
+
 def _install_hooks(root: Path, settings_dir_name: str, wanted: list, command: str | None) -> InstallResult:
     """Merge our hooks into `<settings_dir_name>/settings.json`, keeping everything else."""
     command = command or wirecheck_command()
-    settings_dir = root / settings_dir_name
-    path = settings_dir / "settings.json"
-    original: str | None = None
-    data: dict = {}
-    if path.exists():
-        original = path.read_text(encoding="utf-8")
-        if original.strip():
-            try:
-                data = json.loads(original)
-            except ValueError as exc:
-                raise ValueError(f"{path} is not valid JSON ({exc}); fix it or remove it first") from exc
-        if not isinstance(data, dict):
-            raise ValueError(f"{path} does not contain a JSON object")
+    path = root / settings_dir_name / "settings.json"
+    data, original = _read_settings(path)
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise ValueError(f'"hooks" in {path} is not a JSON object')
@@ -333,12 +364,7 @@ def _install_hooks(root: Path, settings_dir_name: str, wanted: list, command: st
 
     if not added:
         return InstallResult(path, False, f"wirecheck hooks already present in {path}")
-    settings_dir.mkdir(parents=True, exist_ok=True)
-    backup = None
-    if original is not None:
-        backup = path.with_name(path.name + ".bak")
-        _atomic_write(backup, original)
-    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+    backup = _save_settings(path, data, original)
     return InstallResult(path, True, f"added {', '.join(added)} hook(s) to {path}", backup)
 
 

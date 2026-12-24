@@ -117,6 +117,8 @@ _TEST_CMD = re.compile(
 )
 # Not a runner we know, but the words say it may run tests: `./scripts/test.sh`, `just ci`.
 _MAYBE_TESTS = re.compile(r"test|spec|check|verify|\bci\b|\btox\b|\bnox\b", re.I)
+# No command without one of these words can match either pattern above. Splitting a long command is slow.
+_TEST_WORD = re.compile(_MAYBE_TESTS.pattern + "|jest|mocha|phpunit", re.I)
 # Programs that never run a test suite, whatever their arguments mention.
 _NEVER_TESTS = re.compile(
     r"(?:ls|dir|cat|bat|head|tail|less|e?grep|rg|ag|find|fd|cd|pushd|popd|pwd|echo|printf|sed|awk|wc|sort|uniq|diff|"
@@ -141,7 +143,7 @@ _ONE_TEST_FILE = re.compile(r"::|(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test)\.(?:py
 _PROSE = (".md", ".rst", ".txt", ".adoc")
 _TEST_FAILED = re.compile(
     r"\b[1-9]\d* (?:failed|errors?|failures?)\b|^FAILED\b|^ERROR\b|test result: FAILED|"
-    r"^FAIL\b|^--- FAIL|^Failed!|^# fail [1-9]|\bAssertionError\b|\bnpm ERR!|exit code [1-9]|(?:Failures|Errors):\s*[1-9]",
+    r"^FAIL\b|^--- FAIL|^Failed!|^[#ℹ] fail [1-9]|\bAssertionError\b|\bnpm ERR!|exit code [1-9]|(?:Failures|Errors):\s*[1-9]",
     re.MULTILINE,
 )
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -150,9 +152,10 @@ _NO_TESTS = re.compile(r"\b(?:no tests (?:ran|found|collected)|ran 0 tests|0 pas
 _PYTEST_SUMMARY = re.compile(
     r"^=*\s*(\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b.*) in [\d.]+s", re.M
 )
+_JS_TOTALS = re.compile(r"^\s*Tests:?\s+(.*\b[1-9]\d* (?:passed|failed)\b.*)$", re.M)
 _TEST_PASSED = re.compile(
     r"\b[1-9]\d* (?:passed|passing|successes)\b|^OK(?:\s|$)|^ok\s+|^PASS\b|test result: ok|"
-    r"^Tests run: [1-9]\d*, Failures: 0, Errors: 0|^BUILD SUCCESS(?:FUL)?\b|^Passed!|^# pass [1-9]",
+    r"^Tests run: [1-9]\d*, Failures: 0, Errors: 0|^BUILD SUCCESS(?:FUL)?\b|^Passed!|^[#ℹ] pass [1-9]",
     re.MULTILINE,
 )
 _DRY_RUN = {"--version", "-V", "--help", "-h", "--collect-only", "--co", "--listTests", "--dry-run", "--no-run"}
@@ -161,6 +164,8 @@ _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "str
 
 def _test_command(command: str) -> tuple[str, bool, bool] | None:
     """(runner, known, partial) when a shell command runs tests, or may run them (known=False)."""
+    if not _TEST_WORD.search(command):
+        return None
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -205,6 +210,8 @@ def _test_outcome(text: str, is_error: bool, known: bool) -> bool | None:
         if re.search(r"\b[1-9]\d* (?:failed|errors?)\b", summaries[-1]):
             return False
         return True if re.search(r"\b[1-9]\d* passed\b", summaries[-1]) else None
+    if totals := _JS_TOTALS.findall(text):  # Jest and Vitest: their own count decides, not an "ERROR" in a log line
+        return not re.search(r"\b[1-9]\d* failed\b", totals[-1])
     if not known:  # its failure may have nothing to do with tests
         return None
     if _TEST_FAILED.search(text):

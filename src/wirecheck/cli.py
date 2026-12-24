@@ -14,7 +14,6 @@ from pathlib import Path
 
 from . import __version__
 from .model import Severity
-from .report import FORMATS
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -260,8 +259,53 @@ def cmd_explain(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_trust(args: argparse.Namespace) -> int:
+    from . import trust
+
+    root = trust.log_root()
+    if not root.is_dir():
+        raise UsageError(f"no Claude Code logs in {root}; use Claude Code for a while, then come back")
+    print("wirecheck: reading your Claude Code logs, on this machine only ...", file=sys.stderr)
+    stops, sessions, skipped = trust.read_logs(root, args.days)
+    waiting = trust.waiting_here(root, _root(None))
+    try:
+        "█✓".encode(sys.stdout.encoding or "ascii")
+        fill = "█"
+    except UnicodeEncodeError:
+        fill = "#"
+    sys.stdout.write(trust.render(stops, sessions, waiting, color=_use_color(args, sys.stdout), fill=fill))
+    if skipped:
+        print(f"  Not counted: {skipped} log{'s' if skipped != 1 else ''} that could not be read.")
+    return EXIT_OK
+
+
+def cmd_trend(args: argparse.Namespace) -> int:
+    from . import trend, trust
+
+    root = trust.log_root()
+    if not root.is_dir():
+        raise UsageError(f"no Claude Code logs in {root}; use Claude Code for a while, then come back")
+    print("wirecheck: reading your Claude Code logs, on this machine only ...", file=sys.stderr)
+    days, read, skipped = trend.read_logs(root)
+    sys.stdout.write(trend.render(days, read, skipped, color=_use_color(args, sys.stdout)))
+    return EXIT_OK
+
+
+def cmd_statusline(args: argparse.Namespace | None = None) -> int:
+    from . import trust
+
+    try:  # a status line must never break the bar it lives in
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")
+        line = trust.status_line(data if isinstance(data, dict) else {}, color="NO_COLOR" not in os.environ)
+        sys.stdout.buffer.write((line + "\n").encode("utf-8") if line else b"")
+    except Exception:  # noqa: BLE001
+        if os.environ.get("WIRECHECK_DEBUG"):
+            raise
+    return EXIT_OK
+
+
 def cmd_install(args: argparse.Namespace) -> int:
-    from .hooks import install_claude, install_gemini, install_git
+    from .hooks import install_claude, install_gemini, install_git, install_statusline
 
     root = _root(args.root)
     try:
@@ -269,6 +313,8 @@ def cmd_install(args: argparse.Namespace) -> int:
             res = install_claude(root)
         elif args.target == "gemini":
             res = install_gemini(root)
+        elif args.target == "statusline":
+            res = install_statusline()
         else:
             res = install_git(root, force=args.force)
     except (ValueError, FileExistsError) as exc:
@@ -293,6 +339,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
+    from .report import FORMATS
+
     p = argparse.ArgumentParser(
         prog="wirecheck",
         description="Hold an AI agent's change to the unwritten contracts of a Python repository.",
@@ -349,8 +397,18 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--list", dest="list_rules", action="store_true", help="list all rules and their defaults")
     e.set_defaults(func=cmd_explain)
 
-    i = sub.add_parser("install", help="install the Claude Code or Gemini CLI hooks or the git pre-commit hook")
-    i.add_argument("target", choices=("claude", "gemini", "git"))
+    t = sub.add_parser("trust", help='can you trust "done"? answered from your Claude Code logs (the default command)')
+    t.add_argument("--days", type=positive_int, default=30, help="how far back to look (default 30)")
+    t.set_defaults(func=cmd_trust, color=None)
+
+    g = sub.add_parser("trend", help="has your agent changed? its habits by week and model, from the same logs")
+    g.set_defaults(func=cmd_trend, color=None)
+
+    b = sub.add_parser("statusline", help="run as Claude Code's status line (reads its JSON on stdin)")
+    b.set_defaults(func=cmd_statusline)
+
+    i = sub.add_parser("install", help="install the Claude Code or Gemini CLI hooks, the status line or the git hook")
+    i.add_argument("target", choices=("claude", "gemini", "statusline", "git"))
     i.add_argument("--force", action="store_true", help="git: replace an existing pre-commit hook")
     add_root(i)
     i.set_defaults(func=cmd_install)
@@ -365,14 +423,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if (sys.argv[1:] if argv is None else argv) == ["statusline"]:
+        return cmd_statusline()  # runs on every update of the status bar, so it skips what the parser loads
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:  # argparse: --help/--version exit 0, usage errors exit 2
         return int(exc.code or 0) if isinstance(exc.code, int) else EXIT_ERROR
     if not getattr(args, "func", None):
-        parser.print_help(sys.stderr)
-        return EXIT_ERROR
+        from .trust import log_root
+
+        if not log_root().is_dir():
+            parser.print_help(sys.stderr)
+            return EXIT_ERROR
+        args = parser.parse_args(["trust"])
     try:
         return args.func(args)
     except UsageError as exc:
