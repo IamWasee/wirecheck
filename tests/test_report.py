@@ -102,6 +102,22 @@ def test_sarif_is_valid_shape(tmp_path, monkeypatch):
     assert run["originalUriBaseIds"]["%SRCROOT%"]["uri"].startswith("file://")
 
 
+@pytest.mark.parametrize(
+    ("path", "uri"),
+    [
+        ("app/users.py", "app/users.py"),
+        ("app/my café #1.py", "app/my%20caf%C3%A9%20%231.py"),
+        ("app/file%20.py", "app/file%2520.py"),
+    ],
+)
+def test_sarif_encodes_artifact_uri_without_changing_fingerprint(tmp_path, path, uri):
+    finding = Finding("WC105", Severity.ERROR, path, 12, "missing member", symbol="UserRepo.find_by_email")
+    result = report.to_sarif_obj(make(tmp_path, [finding]))["runs"][0]["results"][0]
+    location = result["locations"][0]["physicalLocation"]["artifactLocation"]
+    assert location == {"uri": uri, "uriBaseId": "%SRCROOT%"}
+    assert result["partialFingerprints"] == {"wirecheck/v1": f"WC105:{path}:UserRepo.find_by_email"}
+
+
 def test_sarif_line_zero_becomes_one(tmp_path):
     res = make(tmp_path, [Finding("WC302", Severity.ERROR, "a.py", 0, "unwired")])
     data = report.to_sarif_obj(res)

@@ -176,6 +176,23 @@ def test_check_formats_and_output(project, fake_engine, capsys, tmp_path):
     assert "\033[31m" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("output", ["app", "app/a.py/report.json"])
+@pytest.mark.parametrize("debug", [False, True])
+def test_check_output_path_errors(project, fake_engine, capsys, monkeypatch, output, debug):
+    out_file = project / output
+    if debug:
+        monkeypatch.setenv("WIRECHECK_DEBUG", "1")
+    else:
+        monkeypatch.delenv("WIRECHECK_DEBUG", raising=False)
+    assert cli.main(["check", "--root", str(project), "--output", str(out_file)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith(f"wirecheck: --output: cannot write {out_file}:")
+    assert len(captured.err.splitlines()) == 1
+    assert (project / "app").is_dir()
+    assert (project / "app" / "a.py").read_text() == "def run(x):\n    return x\n"
+
+
 def test_check_errors_exit_2(project, fake_engine, capsys):
     from wirecheck.gitdiff import GitError
 
@@ -241,6 +258,9 @@ def test_install_commands(project, capsys):
     assert cli.main(["install", "claude", "--root", str(project)]) == 0
     settings = json.loads((project / ".claude" / "settings.json").read_text())
     assert "Stop" in settings["hooks"] and "PostToolUse" in settings["hooks"]
+    assert cli.main(["install", "gemini", "--root", str(project)]) == 0
+    settings = json.loads((project / ".gemini" / "settings.json").read_text())
+    assert "AfterAgent" in settings["hooks"] and "AfterTool" in settings["hooks"]
     assert cli.main(["install", "git", "--root", str(project)]) == 0
     hook = project / ".git" / "hooks" / "pre-commit"
     hook.write_text("#!/bin/sh\nmine\n")

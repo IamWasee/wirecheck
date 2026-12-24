@@ -121,8 +121,11 @@ def cmd_check(args: argparse.Namespace) -> int:
     if args.output:
         text = report.render(result, args.format, color=False)
         out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text, encoding="utf-8")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise UsageError(f"--output: cannot write {out}: {exc}") from exc
         print(report.summary_line(result), file=sys.stderr)
     else:
         text = report.render(result, args.format, color=args.format == "text" and _use_color(args, sys.stdout))
@@ -302,12 +305,14 @@ def cmd_statusline(args: argparse.Namespace | None = None) -> int:
 
 
 def cmd_install(args: argparse.Namespace) -> int:
-    from .hooks import install_claude, install_git, install_statusline
+    from .hooks import install_claude, install_gemini, install_git, install_statusline
 
     root = _root(args.root)
     try:
         if args.target == "claude":
             res = install_claude(root)
+        elif args.target == "gemini":
+            res = install_gemini(root)
         elif args.target == "statusline":
             res = install_statusline()
         else:
@@ -402,14 +407,14 @@ def build_parser() -> argparse.ArgumentParser:
     b = sub.add_parser("statusline", help="run as Claude Code's status line (reads its JSON on stdin)")
     b.set_defaults(func=cmd_statusline)
 
-    i = sub.add_parser("install", help="install the Claude Code hooks, its status line or the git pre-commit hook")
-    i.add_argument("target", choices=("claude", "statusline", "git"))
+    i = sub.add_parser("install", help="install the Claude Code or Gemini CLI hooks, the status line or the git hook")
+    i.add_argument("target", choices=("claude", "gemini", "statusline", "git"))
     i.add_argument("--force", action="store_true", help="git: replace an existing pre-commit hook")
     add_root(i)
     i.set_defaults(func=cmd_install)
 
-    h = sub.add_parser("hook", help="run as a Claude Code hook (reads the hook JSON on stdin)")
-    h.add_argument("kind", choices=("claude-stop", "claude-post-tool"))
+    h = sub.add_parser("hook", help="run as a Claude Code or Gemini CLI hook (reads the hook JSON on stdin)")
+    h.add_argument("kind", choices=("claude-stop", "claude-post-tool", "gemini-after-agent", "gemini-after-tool"))
     h.set_defaults(func=cmd_hook)
 
     s = sub.add_parser("mcp", help="start the MCP server on stdio")
