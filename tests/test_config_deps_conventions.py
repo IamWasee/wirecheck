@@ -69,6 +69,32 @@ def test_declared_dependencies_from_many_formats(tmp_path):
     assert {"requests", "pyyaml", "pytest", "httpx", "black", "mylib", "click"} <= names
 
 
+def test_setup_cfg_inline_and_multiline_requirements(tmp_path):
+    write(
+        tmp_path,
+        {
+            "setup.cfg": """
+                [options]
+                install_requires = polars>=1
+                tests_require = pytest
+                [options.extras_require]
+                docs = sphinx
+                dev =
+                    ruff>=0.6
+                    helper @ https://example.org/a%20file.whl
+                [tool:pytest]
+                install_requires = unrelated
+            """
+        },
+    )
+    assert declared_distributions(tmp_path) == {"polars", "pytest", "sphinx", "ruff", "helper"}
+
+
+def test_bad_setup_cfg_does_not_hide_other_manifests(tmp_path):
+    write(tmp_path, {"setup.cfg": "[options\ninstall_requires = polars", "requirements.txt": "click"})
+    assert declared_distributions(tmp_path) == {"click"}
+
+
 def test_dependency_classification(tmp_path):
     write(tmp_path, {"requirements.txt": "pyyaml\nscikit-learn\n"})
     oracle = DependencyOracle(tmp_path, {"myproj"})
@@ -78,6 +104,48 @@ def test_dependency_classification(tmp_path):
     assert oracle.classify("sklearn") == "declared"
     assert oracle.classify("surely_not_a_real_pkg_123") == "unknown"
     assert normalise("Foo_Bar.baz") == "foo-bar-baz"
+
+
+def test_conda_channel_prefix_is_declared(tmp_path):
+    write(
+        tmp_path,
+        {
+            "environment.yml": """
+                name: demo
+                channels:
+                  - conda-forge
+                dependencies:
+                  - conda-forge::polars=1.0
+                  - pip:
+                    - requests
+                """,
+        },
+    )
+    names = declared_distributions(tmp_path)
+    assert "polars" in names
+    assert "requests" in names
+    assert "conda-forge" not in names
+
+
+def test_conda_dependencies_key_with_comment_is_declared(tmp_path):
+    write(
+        tmp_path,
+        {
+            "environment.yml": """
+                name: demo
+                channels:
+                  - conda-forge
+                dependencies:  # core
+                  - conda-forge::polars=1.0
+                  - pip:
+                    - requests
+                """,
+        },
+    )
+    names = declared_distributions(tmp_path)
+    assert "polars" in names
+    assert "requests" in names
+    assert "conda-forge" not in names
 
 
 # conventions ----------------------------------------------------------------------------

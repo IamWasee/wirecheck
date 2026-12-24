@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0
+- `wirecheck` with no arguments answers "the agent says done, can I trust it?" from the Claude Code logs on your
+  machine: how often a test passed, failed or never ran after the last code edit, and how often the agent looked
+  at its own diff, per model and effort. `wirecheck trust --days N` sets the period (default 30). Without logs it
+  still prints the help text.
+- `wirecheck install statusline` shows the same answer for the current session in Claude Code's status bar. It
+  makes a backup of `settings.json` and never replaces a status line you already have.
+- `wirecheck trend` shows the agent's habits by week and by model from the same logs: tests after the last edit, looks
+  at its own diff, reads per code edit, partial test runs, and test runs piped so that the exit status is lost. A
+  change is listed only when five sessions stand on each side of it.
+- "Tests pass" claims: Node's `ℹ pass 14` lines count, and the Jest or Vitest total decides over an unrelated
+  `ERROR` in the output.
+- `wirecheck install gemini` adds hooks to Gemini CLI: a fast check after every file write and a full check before the
+  agent finishes (#48).
+- wirecheck works with the pre-commit framework: use the `wirecheck` hook from this repository (#50). pre-commit runs it
+  in its own environment, so a package that is not declared in your project is a WC102 error there; declare it, or
+  list it in `known_packages`. It checks staged changes only, so `pre-commit run --all-files` in CI checks nothing.
+- WC401 reports `raise NotImplemented` as a placeholder, like `raise NotImplementedError` (#55).
+- WC104 no longer reports `WindowsError` on Linux and macOS (#54).
+- `check --output` with a path that cannot be written is a usage error, not an internal error (#56).
+- SARIF file paths with spaces, `#` or non-ASCII letters are valid URIs (#49).
+- CI also tests Python 3.14 and 3.15 (#22).
+
 ## 0.2.0
 - "Tests pass" claims are judged on how agents really run tests. Runs through the PowerShell tool,
   `cd app` + newline + `pytest`, `timeout`, `coverage run`, `dotnet test` and similar runners now count; a subagent,

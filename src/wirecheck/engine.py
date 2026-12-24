@@ -66,12 +66,22 @@ def _collect(
     if not (root / ".git").exists() and not gitdiff.is_git_repo(root):
         if staged or base is not None:
             raise ValueError("--staged and --base require a Git working tree")
+        if paths is not None:
+            missing = _missing_paths(root, paths, set())
+            if missing:
+                raise ValueError("no such path: " + ", ".join(missing))
         listed = [p for p in list_files(root, cfg) if p.endswith(".py")]
         if paths is not None:
-            listed = [p for p in listed if any(p == q or p.startswith(q.rstrip("/") + "/") for q in paths)]
+            wanted = gitdiff._normalise_paths(root, paths)
+            listed = [p for p in listed if gitdiff._selected(p, wanted)]
         return gitdiff.changes_for_files(root, listed), False
     resolved = gitdiff.resolve_base(root, base) if base is not None else "HEAD"
-    return gitdiff.collect_at_root(root, resolved, staged=staged, paths=paths), True
+    changes = gitdiff.collect_at_root(root, resolved, staged=staged, paths=paths)
+    if paths is not None:
+        missing = _missing_paths(root, paths, changes.touched)
+        if missing:
+            raise ValueError("no such path: " + ", ".join(missing))
+    return changes, True
 
 
 def _diff_evidence(root: Path, base: str | None, staged: bool) -> claims.Evidence:
@@ -161,6 +171,26 @@ def _check_claims(
 def missing_files(root: Path, files: list[str]) -> list[str]:
     """The given files that do not exist (relative paths are taken from the repository root)."""
     return [f for f in files if not (Path(f) if Path(f).is_absolute() else root / f).is_file()]
+
+
+def _missing_paths(root: Path, paths: list[str], touched: set[str]) -> list[str]:
+    """The given paths that are neither on disk nor matched by anything in the change."""
+    missing: list[str] = []
+    for raw in paths:
+        pp = Path(raw)
+        target = pp if pp.is_absolute() else root / pp
+        try:
+            norm = target.resolve().relative_to(root).as_posix()
+        except ValueError:
+            missing.append(raw)
+            continue
+        if (root / norm).exists():
+            continue
+        norm = norm.rstrip("/")
+        if norm in ("", ".") or any(t == norm or t.startswith(norm + "/") for t in touched):
+            continue
+        missing.append(raw)
+    return missing
 
 
 def _history_loader(root: Path, use_cache: bool):

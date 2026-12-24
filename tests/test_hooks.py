@@ -146,6 +146,8 @@ def test_hook_never_crashes(fake_engine, repo, monkeypatch):
     monkeypatch.setattr(fake_engine.module, "run_check", boom)
     assert run("claude-stop", {"cwd": str(repo)}) is None
     assert run("claude-post-tool", {"cwd": str(repo), "tool_input": {"file_path": str(repo / "pkg/mod.py")}}) is None
+    assert run("gemini-after-agent", {"cwd": str(repo)}) is None
+    assert run("gemini-after-tool", {"cwd": str(repo), "tool_input": {"file_path": str(repo / "pkg/mod.py")}}) is None
     out = io.StringIO()
     assert hooks.run_hook("claude-stop", io.StringIO("not json{"), out) == 0
     assert out.getvalue() == ""
@@ -165,6 +167,57 @@ def test_hook_subprocess_bad_input_exits_zero(tmp_path):
     )
     assert proc.returncode == 0
     assert proc.stdout == ""
+
+
+def test_gemini_after_agent_allows_when_clean(fake_engine, repo):
+    payload = {"cwd": str(repo), "session_id": "g", "stop_hook_active": False, "prompt_response": "done"}
+    assert run("gemini-after-agent", payload) is None
+    assert fake_engine.calls[0]["root"] == repo
+    assert fake_engine.calls[0]["report"] == "done"
+    # Gemini's transcript is not the Claude Code JSONL the claims check reads.
+    assert fake_engine.calls[0]["transcript"] is None
+
+
+def test_gemini_after_agent_denies_then_loop_guard_lets_through(fake_engine, repo):
+    fake_engine.state["findings"] = [ERR]
+    payload = {"cwd": str(repo), "session_id": "g1", "stop_hook_active": False, "prompt_response": "done"}
+    first = run("gemini-after-agent", payload)
+    assert first["decision"] == "deny" and "WC105" in first["reason"]
+    second = run("gemini-after-agent", {**payload, "stop_hook_active": True})
+    assert second is not None and "decision" not in second
+    assert "unresolved" in second["systemMessage"]
+    third = run("gemini-after-agent", payload)
+    assert third["decision"] == "deny"
+
+
+def test_gemini_after_tool_runs_fast_rules_on_edited_file(fake_engine, repo):
+    fake_engine.state["findings"] = [ERR]
+    payload = {
+        "cwd": str(repo),
+        "hook_event_name": "AfterTool",
+        "tool_name": "replace",
+        "tool_input": {"file_path": str(repo / "pkg" / "mod.py")},
+        "tool_response": {"llmContent": "ok"},
+    }
+    out = run("gemini-after-tool", payload)
+    assert out["decision"] == "deny" and "WC105" in out["reason"]
+    call = fake_engine.calls[0]
+    assert call["paths"] == ["pkg/mod.py"]
+    assert call["rules"] == set(fake_engine.module.FAST_RULES)
+
+
+def test_gemini_after_tool_warnings_only_add_context(fake_engine, repo):
+    warn = Finding("WC401", Severity.WARNING, "pkg/mod.py", 1, "maybe unused", hint="check it")
+    fake_engine.state["findings"] = [warn]
+    out = run("gemini-after-tool", {"cwd": str(repo), "tool_input": {"file_path": str(repo / "pkg/mod.py")}})
+    assert "decision" not in out
+    assert out["hookSpecificOutput"] == {"additionalContext": out["hookSpecificOutput"]["additionalContext"]}
+    assert "WC401" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_gemini_after_tool_ignores_non_python(fake_engine, repo):
+    assert run("gemini-after-tool", {"cwd": str(repo), "tool_input": {"file_path": str(repo / "README.md")}}) is None
+    assert fake_engine.calls == []
 
 
 # ---------------------------------------------------------------- installers
@@ -214,6 +267,35 @@ def test_install_claude_rejects_invalid_json(tmp_path):
     assert settings.read_text() == "{not json"
 
 
+def test_install_statusline_new_file_then_again(claude_home):
+    res = hooks.install_statusline(command="wirecheck")
+    settings = claude_home / "settings.json"
+    assert res.changed and res.path == settings and res.backup is None
+    assert json.loads(settings.read_text()) == {"statusLine": {"type": "command", "command": "wirecheck statusline"}}
+    before = settings.read_bytes()
+    again = hooks.install_statusline(command="/other/python -m wirecheck")
+    assert not again.changed and settings.read_bytes() == before
+
+
+def test_install_statusline_keeps_other_settings(claude_home):
+    settings = claude_home / "settings.json"
+    original = json.dumps({"model": "opus", "hooks": {"Stop": []}})
+    settings.write_text(original)
+    res = hooks.install_statusline(command="wirecheck")
+    data = json.loads(settings.read_text())
+    assert data.pop("statusLine")["command"] == "wirecheck statusline" and data == json.loads(original)
+    assert res.backup.read_text() == original
+
+
+@pytest.mark.parametrize("text", ['{"statusLine": {"type": "command", "command": "./mine.sh"}}', "{not json"])
+def test_install_statusline_leaves_what_it_cannot_change(claude_home, text):
+    settings = claude_home / "settings.json"
+    settings.write_text(text)
+    with pytest.raises(ValueError):
+        hooks.install_statusline(command="wirecheck")
+    assert settings.read_text() == text and list(claude_home.iterdir()) == [settings]
+
+
 def test_install_git(repo):
     res = hooks.install_git(repo, command="wirecheck")
     hook = repo / ".git" / "hooks" / "pre-commit"
@@ -239,3 +321,130 @@ def test_install_git_refuses_foreign_hook(repo):
 def test_install_git_not_a_repo(tmp_path):
     with pytest.raises(ValueError):
         hooks.install_git(tmp_path, command="wirecheck")
+
+
+def test_install_gemini_creates_settings(tmp_path):
+    res = hooks.install_gemini(tmp_path, command="wirecheck")
+    data = json.loads((tmp_path / ".gemini" / "settings.json").read_text())
+    assert res.changed and res.backup is None
+    # Gemini CLI timeouts are milliseconds, not the Claude Code seconds.
+    after_agent = data["hooks"]["AfterAgent"]
+    assert after_agent == [
+        {"hooks": [{"type": "command", "command": "wirecheck hook gemini-after-agent", "timeout": 180000}]}
+    ]
+    after_tool = data["hooks"]["AfterTool"][0]
+    assert after_tool["matcher"] == "write_file|replace"
+    assert after_tool["hooks"][0]["command"] == "wirecheck hook gemini-after-tool"
+    assert after_tool["hooks"][0]["timeout"] == 60000
+
+
+def test_install_gemini_merges_keeps_and_backs_up(tmp_path):
+    settings = tmp_path / ".gemini" / "settings.json"
+    settings.parent.mkdir()
+    existing = {
+        "model": {"name": "gemini-2.5-pro"},
+        "hooks": {
+            "AfterTool": [{"matcher": "run_shell_command", "hooks": [{"type": "command", "command": "echo hi"}]}],
+            "AfterAgent": [{"hooks": [{"type": "command", "command": "./other.sh"}]}],
+        },
+    }
+    original = json.dumps(existing)
+    settings.write_text(original)
+    res = hooks.install_gemini(tmp_path, command="wirecheck")
+    data = json.loads(settings.read_text())
+    assert data["model"] == {"name": "gemini-2.5-pro"}
+    assert len(data["hooks"]["AfterTool"]) == 2 and data["hooks"]["AfterTool"][0]["matcher"] == "run_shell_command"
+    assert len(data["hooks"]["AfterAgent"]) == 2
+    assert res.backup == settings.with_name("settings.json.bak")
+    assert res.backup.read_text() == original
+    again = hooks.install_gemini(tmp_path, command="/other/python -m wirecheck")
+    assert not again.changed
+    assert json.loads(settings.read_text()) == data
+
+
+def test_install_gemini_windows_quoted_path_gets_call_operator(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks.sys, "platform", "win32")
+    quoted = r"'C:\proj\.venv\Scripts\python.exe' -m wirecheck"
+    hooks.install_gemini(tmp_path, command=quoted)
+    data = json.loads((tmp_path / ".gemini" / "settings.json").read_text())
+    after_agent = data["hooks"]["AfterAgent"][0]["hooks"][0]["command"]
+    after_tool = data["hooks"]["AfterTool"][0]["hooks"][0]["command"]
+    assert after_agent == f"& {quoted} hook gemini-after-agent"
+    assert after_tool == f"& {quoted} hook gemini-after-tool"
+
+
+def test_install_gemini_windows_plain_command_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks.sys, "platform", "win32")
+    hooks.install_gemini(tmp_path, command="wirecheck")
+    data = json.loads((tmp_path / ".gemini" / "settings.json").read_text())
+    assert data["hooks"]["AfterAgent"][0]["hooks"][0]["command"] == "wirecheck hook gemini-after-agent"
+
+
+def test_install_gemini_rejects_invalid_json(tmp_path):
+    settings = tmp_path / ".gemini" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text("{not json")
+    with pytest.raises(ValueError):
+        hooks.install_gemini(tmp_path, command="wirecheck")
+    assert settings.read_text() == "{not json"
+
+
+# Cursor ---------------------------------------------------------------------------------
+def test_cursor_stop_sends_a_followup_only_for_errors(fake_engine, repo):
+    payload = {"workspace_roots": [str(repo)], "status": "completed", "loop_count": 0}
+    assert run("cursor-stop", payload) is None
+    assert fake_engine.calls[0]["root"] == repo
+    fake_engine.state["findings"] = [ERR]
+    out = run("cursor-stop", payload)
+    assert set(out) == {"followup_message"} and "WC105" in out["followup_message"]
+
+
+@pytest.mark.parametrize("status", ["aborted", "error"])
+def test_cursor_stop_is_silent_when_the_user_or_an_error_ended_the_run(fake_engine, repo, status):
+    fake_engine.state["findings"] = [ERR]
+    assert run("cursor-stop", {"workspace_roots": [str(repo)], "status": status}) is None
+    assert fake_engine.calls == []
+
+
+def test_cursor_after_file_edit_checks_only_the_edited_python_file(fake_engine, repo):
+    fake_engine.state["findings"] = [ERR]
+    payload = {"workspace_roots": [str(repo)], "file_path": str(repo / "pkg" / "mod.py"), "edits": []}
+    out = run("cursor-after-file-edit", payload)
+    assert "WC105" in out["additional_context"]
+    assert fake_engine.calls[0]["paths"] == ["pkg/mod.py"]
+    assert fake_engine.calls[0]["rules"] == set(fake_engine.module.FAST_RULES)
+    assert run("cursor-after-file-edit", {**payload, "file_path": str(repo / "README.md")}) is None
+    assert len(fake_engine.calls) == 1
+
+
+def test_install_cursor_merges_keeps_and_backs_up(tmp_path):
+    path = tmp_path / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    before = {"version": 1, "hooks": {"stop": [{"command": "./mine.sh"}]}}
+    path.write_text(json.dumps(before))
+    res = hooks.install_cursor(tmp_path, command="wirecheck")
+    data = json.loads(path.read_text())
+    assert data["hooks"] == {
+        "stop": [{"command": "./mine.sh"}, {"command": "wirecheck hook cursor-stop", "timeout": 180, "loop_limit": 1}],
+        "afterFileEdit": [{"command": "wirecheck hook cursor-after-file-edit", "timeout": 60}],
+    }
+    assert res.changed and json.loads(res.backup.read_text()) == before
+    assert not hooks.install_cursor(tmp_path, command="/other/python -m wirecheck").changed
+    assert json.loads(path.read_text()) == data
+
+
+def test_install_cursor_rejects_another_version(tmp_path):
+    path = tmp_path / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    path.write_text('{"version": 2}')
+    with pytest.raises(ValueError, match="version"):
+        hooks.install_cursor(tmp_path, command="wirecheck")
+    assert path.read_text() == '{"version": 2}'
+
+
+def test_install_cursor_windows_quoted_path_gets_call_operator(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks.sys, "platform", "win32")
+    quoted = r"'C:\proj\.venv\Scripts\python.exe' -m wirecheck"
+    hooks.install_cursor(tmp_path, command=quoted)
+    data = json.loads((tmp_path / ".cursor" / "hooks.json").read_text())
+    assert data["hooks"]["stop"][0]["command"] == f"& {quoted} hook cursor-stop"

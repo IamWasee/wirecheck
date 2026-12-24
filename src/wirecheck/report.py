@@ -1,5 +1,5 @@
 """Reporters: turn a check result into text, JSON, SARIF, GitHub annotations, GitLab Code Quality, Markdown,
-or the JSON an agent hook prints.
+or the JSON a Claude Code hook prints.
 
 Every reporter only reads the result; none of them decides pass or fail. The result
 object is duck-typed (``root``, ``base``, ``findings``, ``files_checked``,
@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from . import __version__
 from .model import Finding, Severity
@@ -228,7 +229,7 @@ def to_sarif_obj(result: Any) -> dict:
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": _relpath(f.path, root), "uriBaseId": "%SRCROOT%"},
+                        "artifactLocation": {"uri": quote(_relpath(f.path, root)), "uriBaseId": "%SRCROOT%"},
                         "region": {"startLine": max(1, int(f.line or 1))},
                     }
                 }
@@ -387,11 +388,13 @@ def render(result: Any, fmt: str = "text", *, color: bool = False) -> str:
     raise ValueError(f"unknown format {fmt!r}; choose one of {', '.join(FORMATS)}")
 
 
-# ------------------------------------------------------------- claude hooks
+# ------------------------------------------------------------- agent hooks
 # Field names follow the Claude Code hooks reference (https://code.claude.com/docs/en/hooks):
 #   Stop:        {"decision": "block", "reason": "..."}  (reason required when blocking)
 #   PostToolUse: {"decision": "block", "reason": "...",
 #                 "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "..."}}
+# Gemini CLI (https://geminicli.com/docs/hooks/reference/) uses the same fields with
+# "deny" instead of "block" on AfterAgent and AfterTool, and no hookEventName.
 _MAX_LISTED = 25
 
 
@@ -420,7 +423,8 @@ def _at_or_above(result: Any, threshold: Severity) -> list[Finding]:
     return [f for f in _findings(result) if _severity(f).rank >= threshold.rank]
 
 
-def _stop_reason(result: Any, fail_on: Severity | str, lower_label: str) -> str | None:
+def _stop_payload(result: Any, fail_on: Severity | str, decision: str) -> dict | None:
+    """None lets the agent finish; otherwise the hook JSON that blocks it with a reason."""
     if str(fail_on) == "never":
         return None
     threshold = fail_on if isinstance(fail_on, Severity) else Severity(str(fail_on))
@@ -443,19 +447,28 @@ def _stop_reason(result: Any, fail_on: Severity | str, lower_label: str) -> str 
         "and say why in your final message. Then finish.",
     ]
     if others > 0:
-        outro.append(f"({others} {lower_label} finding{'s' if others != 1 else ''} not listed.)")
-    return _agent_reason(blocking, getattr(result, "root", None), intro, outro)
+        outro.append(f"({others} lower-severity finding{'s' if others != 1 else ''} not listed.)")
+    return {"decision": decision, "reason": _agent_reason(blocking, getattr(result, "root", None), intro, outro)}
 
 
 def claude_stop_payload(result: Any, fail_on: Severity | str = Severity.ERROR) -> dict | None:
     """None lets Claude stop; otherwise the Stop-hook JSON that blocks with a reason."""
-    reason = _stop_reason(result, fail_on, "lower-severity")
-    return {"decision": "block", "reason": reason} if reason else None
+    return _stop_payload(result, fail_on, "block")
 
 
-def claude_post_tool_payload(result: Any) -> dict | None:
-    """Feedback right after an Edit/Write: blocks (adds the reason next to the tool
-    result) on errors, and only adds context for warnings and info."""
+def gemini_after_agent_payload(result: Any, fail_on: Severity | str = Severity.ERROR) -> dict | None:
+    """None lets Gemini finish; otherwise the AfterAgent JSON that denies with a reason."""
+    return _stop_payload(result, fail_on, "deny")
+
+
+def _post_tool_payload(result: Any, decision: str, event_name: str | None) -> dict | None:
+    """Feedback right after a file write: blocks (adds the reason next to the tool
+    result) on errors, and only adds context for warnings and info.
+
+    `event_name` is the hookEventName Claude Code expects inside hookSpecificOutput;
+    Gemini CLI does not use it, and its deny replaces the tool result, so lower
+    severity notes are folded into the reason there instead of additionalContext.
+    """
     findings = _findings(result)
     if not findings:
         return None
@@ -468,11 +481,15 @@ def claude_post_tool_payload(result: Any) -> dict | None:
             f"real code. Ground truth for each:"
         )
         reason = _agent_reason(errors, root, intro, ["Fix these in your next edit before continuing."])
-        payload: dict[str, Any] = {"decision": "block", "reason": reason}
         rest = [f for f in findings if _severity(f) is not Severity.ERROR]
-        if rest:
+        if rest and event_name is None:
+            reason += "\n\n" + _agent_reason(
+                rest, root, "wirecheck also noted (not blocking):", ["Address these if they apply."]
+            )
+        payload: dict[str, Any] = {"decision": decision, "reason": reason}
+        if rest and event_name is not None:
             payload["hookSpecificOutput"] = {
-                "hookEventName": "PostToolUse",
+                "hookEventName": event_name,
                 "additionalContext": _agent_reason(
                     rest, root, "wirecheck also noted (not blocking):", ["Address these if they apply."]
                 ),
@@ -484,18 +501,26 @@ def claude_post_tool_payload(result: Any) -> dict | None:
         "wirecheck notes on the edit you just made (not blocking, but likely to fail the final check):",
         ["Address these now if they apply."],
     )
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": context}}
+    specific: dict[str, Any] = {"additionalContext": context}
+    if event_name is not None:
+        specific = {"hookEventName": event_name, **specific}
+    return {"hookSpecificOutput": specific}
 
 
-# Cursor hooks
-# Field names follow the Cursor hooks reference (https://cursor.com/docs/agent/hooks):
-#   stop:          {"followup_message": "..."}
-#   afterFileEdit: no output fields are documented, so context is best effort and the
-#                  stop hook is the gate that sends findings back to the agent.
 def cursor_stop_payload(result: Any, fail_on: Severity | str = Severity.ERROR) -> dict | None:
     """None lets Cursor stop; otherwise the stop JSON that submits a followup message."""
-    reason = _stop_reason(result, fail_on, "lower severity")
-    return {"followup_message": reason} if reason else None
+    payload = _stop_payload(result, fail_on, "block")
+    return {"followup_message": payload["reason"]} if payload else None
+
+
+def claude_post_tool_payload(result: Any) -> dict | None:
+    """Feedback right after a Claude Code Edit/Write/MultiEdit."""
+    return _post_tool_payload(result, "block", "PostToolUse")
+
+
+def gemini_after_tool_payload(result: Any) -> dict | None:
+    """Feedback right after a Gemini CLI write_file/replace."""
+    return _post_tool_payload(result, "deny", None)
 
 
 def cursor_after_file_edit_payload(result: Any) -> dict | None:
