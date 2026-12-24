@@ -178,6 +178,9 @@ def test_install_commands(project, capsys):
     assert cli.main(["install", "claude", "--root", str(project)]) == 0
     settings = json.loads((project / ".claude" / "settings.json").read_text())
     assert "Stop" in settings["hooks"] and "PostToolUse" in settings["hooks"]
+    assert cli.main(["install", "gemini", "--root", str(project)]) == 0
+    settings = json.loads((project / ".gemini" / "settings.json").read_text())
+    assert "AfterAgent" in settings["hooks"] and "AfterTool" in settings["hooks"]
     assert cli.main(["install", "git", "--root", str(project)]) == 0
     hook = project / ".git" / "hooks" / "pre-commit"
     hook.write_text("#!/bin/sh\nmine\n")
