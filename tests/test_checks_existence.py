@@ -249,6 +249,73 @@ def test_wc105_builtin_base_members_are_known(repo):
     assert "self.nope" in f.message
 
 
+def test_wc105_class_with_an_all_capital_name_is_followed(repo):
+    repo.write(
+        {
+            "app/storage.py": """
+                class DB:
+                    def query(self):
+                        return 1
+
+
+                class Service:
+                    def __init__(self):
+                        self.db = DB()
+
+                    def run(self):
+                        return self.db.find()
+
+
+                db = DB()
+                db.query()
+                db.qurey()
+            """,
+            "app/report.py": """
+                from app import storage
+
+
+                def rows():
+                    db = storage.DB()
+                    return db.query(), db.fetch()
+            """,
+        }
+    )
+    assert sorted(f.message.split(":")[0] for f in findings_for(repo.check(), "WC105")) == [
+        "`db.fetch`",
+        "`db.qurey`",
+        "`self.db.find`",
+    ]
+
+
+def test_wc105_all_capital_call_that_is_not_a_project_class_is_silent(repo):
+    repo.write(
+        {
+            "app/sizes.py": """
+                import collections
+                from decimal import MAX_EMAX
+
+                MAX_SIZE = dict
+                POINT = collections.namedtuple("POINT", "x y")
+
+
+                def API():
+                    return object()
+
+
+                size = MAX_SIZE()
+                size.anything()
+                point = POINT(1, 2)
+                point.anything()
+                api = API()
+                api.anything()
+                emax = MAX_EMAX()
+                emax.anything()
+            """
+        }
+    )
+    assert not findings_for(repo.check(), "WC105")
+
+
 def test_wc105_unchanged_lines_are_not_judged(repo):
     repo.write({"app/users.py": BASE["app/users.py"] + "\n\nX = 1\n"})
     assert not findings_for(repo.check(), "WC105")
