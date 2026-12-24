@@ -147,8 +147,24 @@ def _walk_dep_tables(obj: object) -> set[str]:
     return out
 
 
+def _hatch_env_dependencies(envs: object) -> set[str]:
+    """Collect declared requirements, not environment names or script/config fields."""
+    names: set[str] = set()
+    if not isinstance(envs, dict):
+        return names
+    for env in envs.values():
+        if not isinstance(env, dict):
+            continue
+        for key in ("dependencies", "extra-dependencies"):
+            requirements = env.get(key)
+            if isinstance(requirements, list):
+                names |= _names_from_requirements([req for req in requirements if isinstance(req, str)])
+    return names
+
+
 _MANIFEST_PATTERNS = (
     "pyproject.toml",
+    "hatch.toml",
     "setup.cfg",
     "setup.py",
     "Pipfile",
@@ -204,6 +220,7 @@ def declared_distributions(root: Path) -> set[str]:
 
 def _parse_manifests(files: dict[str, str]) -> set[str]:
     names: set[str] = set()
+    hatch_envs: object = None
     if "pyproject.toml" in files:
         try:
             data = tomllib.loads(files["pyproject.toml"])
@@ -225,8 +242,19 @@ def _parse_manifests(files: dict[str, str]) -> set[str]:
             names |= _walk_dep_tables(group)
         uv = data.get("tool", {}).get("uv", {}).get("dev-dependencies", [])
         names |= _walk_dep_tables(uv)
+        hatch = data.get("tool", {}).get("hatch", {})
+        if isinstance(hatch, dict):
+            hatch_envs = hatch.get("envs")
         build = data.get("build-system", {}).get("requires", [])
         names |= _walk_dep_tables(build)
+    if "hatch.toml" in files:
+        try:
+            # Hatch shallow-merges its standalone configuration over tool.hatch.
+            # A standalone envs table (including an empty one) replaces the embedded table.
+            hatch_envs = tomllib.loads(files["hatch.toml"]).get("envs", hatch_envs)
+        except (tomllib.TOMLDecodeError, OSError):
+            hatch_envs = None  # cannot trust potentially superseded embedded declarations
+    names |= _hatch_env_dependencies(hatch_envs)
     for path, text in files.items():
         if path.endswith((".txt", ".in", ".lock")):
             names |= _names_from_requirements(text.splitlines())
