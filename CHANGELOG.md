@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-25)
+
+**Important fixes**
+- The final check of the Claude Code, Gemini CLI and Cursor hooks now sees what the agent committed. Before, an agent
+  that committed its work before stopping was never blocked.
+- `uvx wirecheck install ...` writes `uvx wirecheck` into the hook. Before, it wrote a command that no longer existed
+  when uvx was done, so the hook did nothing.
 
 **New**
 - `check --select WC101,WC102` runs only these rules, `--ignore WC304` leaves rules out for one run. IDs and names
@@ -11,19 +17,13 @@
   names as well as IDs (#61).
 - `check` with a path that is neither on disk nor in the change exits with code 2 (#58).
 
-**Fixed first**
-- The final check of the Claude Code, Gemini CLI and Cursor hooks now sees what the agent committed. Before, an agent
-  that committed its work before stopping was never blocked.
-- `uvx wirecheck install ...` writes `uvx wirecheck` into the hook. Before, it wrote a command that no longer existed
-  when uvx was done, so the hook did nothing.
-
 **Fewer false alarms**
 - WC102 looks into the project's own virtual environment (`VIRTUAL_ENV`, `.venv`, `venv`). Before, a package that was
   installed only there was an error when wirecheck ran through uvx, pipx or a global install.
 - Python files that are input for tests (`tests/data/...` without an `__init__.py`) are not judged.
 - WC102 reads more dependency declarations: `setup.cfg` written on one line (#57), conda packages with a channel (#59),
-  files included with `-r` (#62), Hatch environments (#64), UTF-16 requirements files, also with `--staged` (#141), and names such as
-  `install_requires=REQS` in `setup.py` (#145).
+  files included with `-r` (#62), Hatch environments (#64), UTF-16 requirements files, also with `--staged` (#141),
+  and names such as `install_requires=REQS` in `setup.py` (#145).
 - WC102 knows more packages whose import name is different (#63) and the standard library modules of newer
   Pythons (#123).
 - WC401 follows import aliases of `ABC` and `Protocol` (#124).
@@ -45,6 +45,10 @@
 - `check` says so when no Python file changed, instead of only "no findings".
 - Indexing needs less memory: 153 MB instead of 275 MB at the peak on a project with 1,017 files (#51).
 - Design for a TypeScript front end, and the module resolver it needs. No rule uses it yet (#52).
+
+Thanks to @ShashankS1011, @M-Nabeegh, @s0um1kx, @Vuap12, @2000gautammehta-cell, @ds0008, @blazze-dev,
+@shoubhitroy-create, @Falconspy6015, @zakehowell, @osamaPY, @MhDTam, @llnzfr, @KaranDev316, @IamWasee and
+@Ashwani219 for the pull requests in this release.
 
 ## 0.3.0
 - `wirecheck` with no arguments answers "the agent says done, can I trust it?" from the Claude Code logs on your
