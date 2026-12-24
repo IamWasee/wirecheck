@@ -95,6 +95,57 @@ def test_bad_setup_cfg_does_not_hide_other_manifests(tmp_path):
     assert declared_distributions(tmp_path) == {"click"}
 
 
+def test_requirements_follows_r_and_requirement_includes(tmp_path):
+    write(
+        tmp_path,
+        {
+            "requirements.txt": """
+                -r deps/base.txt  # core deps
+                --requirement deps/extra.txt
+                --requirement=deps/pinned.txt
+                -r deps/missing.txt
+                -r ../outside.txt
+                -r "deps/quoted.txt"
+            """,
+            "deps/base.txt": "polars\n-r nested/sub.txt\n",
+            "deps/nested/sub.txt": "duckdb\n-r ../base.txt\n",
+            "deps/extra.txt": "httpx\n",
+            "deps/pinned.txt": "click==8.1.0\n",
+            "deps/quoted.txt": "pyyaml\n",
+        },
+    )
+    outside = tmp_path.parent / "outside.txt"
+    outside.write_text("should_not_be_read\n")
+    try:
+        names = declared_distributions(tmp_path)
+    finally:
+        outside.unlink(missing_ok=True)
+    assert {"polars", "duckdb", "httpx", "click", "pyyaml"} <= names
+    assert "should-not-be-read" not in names
+
+
+def test_requirements_include_in_staged_tree(tmp_path):
+    import subprocess
+
+    from wirecheck.gitdiff import StagedTree
+
+    write(
+        tmp_path,
+        {
+            "requirements.txt": "-r deps/base.txt\n--requirement deps/missing.txt\n-r ../outside.txt\n",
+            "deps/base.txt": "polars\n-r loop.txt\n",
+            "deps/loop.txt": "duckdb\n-r base.txt\n",
+        },
+    )
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    # Remove working-tree files to prove reads come from the git index.
+    (tmp_path / "deps" / "base.txt").unlink()
+    (tmp_path / "deps" / "loop.txt").unlink()
+    oracle = DependencyOracle(tmp_path, set(), staged_tree=StagedTree.load(tmp_path))
+    assert {"polars", "duckdb"} <= oracle.declared
+
+
 def test_dependency_classification(tmp_path):
     write(tmp_path, {"requirements.txt": "pyyaml\nscikit-learn\n"})
     oracle = DependencyOracle(tmp_path, {"myproj"})
