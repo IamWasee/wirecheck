@@ -344,9 +344,11 @@ def _read_settings(path: Path) -> tuple[dict, str | None]:
     """A Claude Code settings file as data, with its original text when there is one."""
     if not path.exists():
         return {}, None
-    original = path.read_text(encoding="utf-8")
+    # Keep the original BOM and line endings for the backup, not the JSON parser.
+    original = path.read_bytes().decode("utf-8")
+    text = original.removeprefix("\ufeff")
     try:
-        data = json.loads(original) if original.strip() else {}
+        data = json.loads(text) if text.strip() else {}
     except ValueError as exc:
         raise ValueError(f"{path} is not valid JSON ({exc}); fix it or remove it first") from exc
     if not isinstance(data, dict):
@@ -360,7 +362,7 @@ def _save_settings(path: Path, data: dict, original: str | None) -> Path | None:
     if original is not None:
         backup = path.with_name(path.name + ".bak")
         _atomic_write(backup, original)
-    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+    _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     return backup
 
 
