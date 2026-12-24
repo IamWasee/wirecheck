@@ -12,6 +12,7 @@ import contextlib
 import importlib.metadata
 import importlib.util
 import json
+import posixpath
 import re
 import sys
 import tomllib
@@ -91,10 +92,26 @@ IMPORT_ALIASES: dict[str, set[str]] = {
 }
 
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+_REQ_INCLUDE_RE = re.compile(r"^(?:--requirement(?:\s+|=)|-r\s*)(.+)$")
 
 
 def normalise(dist: str) -> str:
     return re.sub(r"[-_.]+", "-", dist).lower().strip()
+
+
+def _requirement_includes(text: str) -> list[str]:
+    out: list[str] = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        m = _REQ_INCLUDE_RE.match(line)
+        if not m:
+            continue
+        target = m.group(1).strip()
+        if len(target) >= 2 and target[0] == target[-1] and target[0] in ("'", '"'):
+            target = target[1:-1].strip()
+        if target and not target.startswith(("http://", "https://", "file:", "git+")):
+            out.append(target)
+    return out
 
 
 def _names_from_requirements(lines: list[str]) -> set[str]:
@@ -147,12 +164,37 @@ _MANIFEST_PATTERNS = (
 )
 
 
-def _manifest_files(root: Path) -> dict[str, str]:
-    texts = {}
+def _manifest_files(root: Path, boundary: Path | None = None) -> dict[str, str]:
+    texts: dict[str, str] = {}
+    root_resolved = (boundary if boundary is not None else root).resolve()
+    pending: list[tuple[Path, str]] = []
+    seen: set[Path] = set()
     for pattern in _MANIFEST_PATTERNS:
         for path in root.glob(pattern):
             with contextlib.suppress(OSError):
-                texts[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8-sig", errors="replace")
+                rel = path.relative_to(root).as_posix()
+                text = path.read_text(encoding="utf-8-sig", errors="replace")
+                texts[rel] = text
+                if rel.endswith((".txt", ".in", ".lock")):
+                    resolved = path.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        pending.append((resolved, text))
+    while pending:
+        current, text = pending.pop()
+        for inc in _requirement_includes(text):
+            candidate = (current.parent / inc).resolve()
+            try:
+                inc_rel = candidate.relative_to(root_resolved).as_posix()
+            except ValueError:
+                continue  # outside repository
+            if candidate in seen or not candidate.is_file():
+                continue
+            seen.add(candidate)
+            with contextlib.suppress(OSError):
+                inc_text = candidate.read_text(encoding="utf-8-sig", errors="replace")
+                texts.setdefault(inc_rel, inc_text)
+                pending.append((candidate, inc_text))
     return texts
 
 
@@ -257,7 +299,7 @@ class DependencyOracle:
     def _manifests(self) -> list[dict[str, str]]:
         dirs = {".", *self.manifest_dirs}
         if self.staged_tree is None:
-            return [_manifest_files(self.root / d) for d in sorted(dirs)]
+            return [_manifest_files(self.root / d, boundary=self.root) for d in sorted(dirs)]
         # Match relative to each package root, including nested requirements/ files.
         selected: dict[str, tuple[str, str]] = {}
         for rel in self.staged_tree.blobs:
@@ -272,10 +314,40 @@ class DependencyOracle:
                     if parent in dirs:
                         selected[rel] = (parent, path.relative_to(parent).as_posix())
                         break
+        loaded = self.staged_tree.read(selected)
         groups: dict[str, dict[str, str]] = {}
-        for rel, text in self.staged_tree.read(selected).items():
+        pending: list[tuple[str, str, str]] = []
+        visited: set[tuple[str, str]] = set()
+        for rel, text in loaded.items():
             parent, name = selected[rel]
             groups.setdefault(parent, {})[name] = text
+            if name.endswith((".txt", ".in", ".lock")):
+                visited.add((parent, rel))
+                pending.append((parent, rel, text))
+        while pending:
+            parent, rel, text = pending.pop()
+            base = PurePosixPath(rel).parent
+            to_read: list[str] = []
+            for inc in _requirement_includes(text):
+                inc_path = PurePosixPath(posixpath.normpath((base / inc).as_posix()))
+                if inc_path.is_absolute() or ".." in inc_path.parts:
+                    continue  # outside repository
+                inc_rel = inc_path.as_posix()
+                if (parent, inc_rel) in visited or inc_rel not in self.staged_tree.blobs:
+                    continue
+                visited.add((parent, inc_rel))
+                if inc_rel not in loaded:
+                    to_read.append(inc_rel)
+            if to_read:
+                loaded.update(self.staged_tree.read(to_read))
+            for inc in _requirement_includes(text):
+                inc_path = PurePosixPath(posixpath.normpath((base / inc).as_posix()))
+                if inc_path.is_absolute() or ".." in inc_path.parts:
+                    continue
+                inc_rel = inc_path.as_posix()
+                if inc_rel in loaded and inc_rel not in groups.get(parent, {}):
+                    groups.setdefault(parent, {})[inc_rel] = loaded[inc_rel]
+                    pending.append((parent, inc_rel, loaded[inc_rel]))
         return list(groups.values())
 
     @cached_property
