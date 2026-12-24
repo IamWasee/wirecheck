@@ -103,6 +103,7 @@ _GIVE_UP_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 SKIP_NAMES = ("skip", "skipif", "skipIf", "skipUnless", "xfail", "expectedFailure")
+PYTEST_MODULE_SKIP = "module: pytest.skip"
 
 
 def dotted(node: ast.AST | None) -> str:
@@ -654,6 +655,143 @@ def pytestmark_skips(body: list[ast.stmt]) -> list[str]:
             if name.rsplit(".", 1)[-1] in SKIP_NAMES:
                 out.append(f"pytestmark: {name}")
     return out
+
+
+def _module_skip_callee(stmt: ast.stmt) -> str:
+    """A direct module-level call with an explicit, unambiguous allow_module_level=True."""
+    if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
+        return ""
+    call = stmt.value
+    names = [kw.arg for kw in call.keywords]
+    if (
+        set(names) - {"reason", "allow_module_level"}
+        or len(names) != len(set(names))
+        or len(call.args) + ("reason" in names) > 1
+        or any(isinstance(arg, ast.Starred) for arg in call.args)
+    ):
+        return ""
+    reason = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg == "reason"), None)
+    if isinstance(reason, ast.Constant) and reason.value is not None and not isinstance(reason.value, str):
+        return ""  # pytest rejects these literals rather than skipping the module
+    if isinstance(reason, ast.UnaryOp) and (isinstance(reason.op, ast.Not) or isinstance(reason.operand, ast.Constant)):
+        return ""
+    if isinstance(
+        reason, (ast.List, ast.Tuple, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp)
+    ):
+        return ""
+    for kw in call.keywords:
+        if kw.arg == "allow_module_level" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+            return dotted(call.func)
+    return ""
+
+
+def _pytest_namespace(node: ast.AST, aliases: dict[str, str]) -> bool:
+    """An explicit reference to an imported pytest module's attribute dictionary."""
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return aliases.get(dotted(node.value)) == "pytest"
+    return (
+        isinstance(node, ast.Call)
+        and dotted(node.func) == "vars"
+        and len(node.args) == 1
+        and not node.keywords
+        and aliases.get(dotted(node.args[0])) == "pytest"
+    )
+
+
+def pytest_module_skip(body: list[ast.stmt]) -> bool:
+    """Recognize module-scope pytest.skip, not conditional calls or uncertain aliases."""
+    candidates = {stmt: name for stmt in body if (name := _module_skip_callee(stmt))}
+    if not candidates:
+        return False
+    aliases: dict[str, str] = {}
+    for stmt in body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for alias in stmt.names:
+                local = alias.asname or alias.name.split(".")[0]
+                aliases.pop(local, None)
+                if alias.name == "*":
+                    aliases.clear()
+                elif isinstance(stmt, ast.Import) and alias.name == "pytest":
+                    aliases[local] = "pytest"
+                elif (
+                    isinstance(stmt, ast.ImportFrom)
+                    and stmt.level == 0
+                    and stmt.module == "pytest"
+                    and alias.name == "skip"
+                ):
+                    aliases[local] = "pytest.skip"
+            continue
+        if stmt in candidates:
+            root, _, rest = candidates[stmt].partition(".")
+            if root in aliases and aliases[root] + ("." + rest if rest else "") == "pytest.skip":
+                return True
+        # Rebindings anywhere in a preceding statement make the import uncertain.
+        # Nested local stores may conservatively hide a real skip; do not infer
+        # whether a helper runs or try to follow arbitrary assignments/escapes.
+        for node in ast.walk(stmt):
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and (
+                aliases.get(dotted(node.value)) == "pytest" or _pytest_namespace(node.value, aliases)
+            ):
+                return False  # an untracked alias can change pytest.skip later
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                aliases.pop(node.id, None)
+            elif isinstance(
+                node,
+                (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar),
+            ):
+                aliases.pop(node.name or "", None)
+            elif isinstance(node, ast.MatchMapping):
+                aliases.pop(node.rest or "", None)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    if alias.name == "*":
+                        aliases.clear()
+                    else:
+                        aliases.pop(alias.asname or alias.name.split(".")[0], None)
+            elif (
+                isinstance(node, ast.Call)
+                and dotted(node.func) in ("exec", "eval")
+                or (
+                    isinstance(node, ast.Subscript)
+                    and isinstance(node.ctx, (ast.Store, ast.Del))
+                    and isinstance(node.value, ast.Call)
+                    and dotted(node.value.func) in ("globals", "locals", "vars")
+                    and not node.value.args
+                    and not node.value.keywords
+                )
+            ):
+                aliases.clear()
+            elif (
+                (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.ctx, (ast.Store, ast.Del))
+                    and node.attr in ("skip", "__dict__")
+                    and aliases.get(dotted(node.value)) == "pytest"
+                )
+                or (
+                    isinstance(node, ast.Subscript)
+                    and isinstance(node.ctx, (ast.Store, ast.Del))
+                    and _pytest_namespace(node.value, aliases)
+                )
+                or (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr
+                    in ("update", "pop", "popitem", "clear", "setdefault", "__setitem__", "__delitem__")
+                    and _pytest_namespace(node.func.value, aliases)
+                )
+            ):
+                return False  # the module's skip function itself may have changed
+            elif (
+                isinstance(node, ast.Call)
+                and dotted(node.func).rsplit(".", 1)[-1] in ("setattr", "delattr")
+                and len(node.args) >= 2
+                and aliases.get(dotted(node.args[0])) == "pytest"
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in ("skip", "__dict__")
+            ):
+                return False
+    return False
 
 
 def is_test_special_case(node: ast.AST) -> bool:

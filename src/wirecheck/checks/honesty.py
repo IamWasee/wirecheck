@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import PurePosixPath
 
+from .. import pyfacts
 from ..model import Finding, Module, Severity, Symbol
 from . import CheckContext, finding
 
@@ -199,6 +200,15 @@ def _source_removed(ctx: CheckContext) -> bool:
     return False
 
 
+def _unconditional_skip_mark(sym: Symbol, mark: str) -> bool:
+    """A shared skip mark or decorator, never a possibly conditional call in a test body."""
+    if mark.startswith("pytestmark: "):
+        return mark.removeprefix("pytestmark: ").rsplit(".", 1)[-1] == "skip"
+    return mark.rsplit(".", 1)[-1] == "skip" and (
+        mark in sym.decorators or mark == "mark.skip" or mark.endswith(".mark.skip")
+    )
+
+
 def weakened_tests(ctx: CheckContext) -> Iterator[Finding]:
     """WC403: deleted tests, new skips, removed assertions.
 
@@ -251,6 +261,13 @@ def weakened_tests(ctx: CheckContext) -> Iterator[Finding]:
                     )
                 continue
             added_skips = [s for s in new.test_skips if s not in old.test_skips]
+            # A direct module skip and a pre-existing unconditional mark do not newly skip a test.
+            # Leave the comparisons of existing non-module markers, skipif and xfail unchanged.
+            module_skip = pyfacts.PYTEST_MODULE_SKIP
+            if module_skip in old.test_skips:
+                added_skips = [s for s in added_skips if not _unconditional_skip_mark(new, s)]
+            elif module_skip in added_skips and any(_unconditional_skip_mark(old, s) for s in old.test_skips):
+                added_skips.remove(module_skip)
             if added_skips:
                 # `skipif(sys.platform == ...)` is routine; an unconditional skip or xfail hides a failure.
                 conditional = all(s.rsplit(".", 1)[-1] in ("skipif", "skipIf", "skipUnless") for s in added_skips)

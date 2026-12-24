@@ -597,8 +597,10 @@ _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
 def _apply_shared_skips(mod: Module, tree: ast.Module) -> None:
-    """Give each test the skip / xfail marks of `pytestmark` and decorators on its module or class."""
+    """Give tests shared skip / xfail marks, including an unconditional module skip."""
     module_marks = pyfacts.pytestmark_skips(tree.body)
+    if pyfacts.pytest_module_skip(tree.body):
+        module_marks.append(pyfacts.PYTEST_MODULE_SKIP)
     class_marks: dict[str, list[str]] = {}
     for stmt in tree.body:
         if isinstance(stmt, ast.ClassDef):
