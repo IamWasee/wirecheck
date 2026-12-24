@@ -154,8 +154,10 @@ _PYTEST_SUMMARY = re.compile(
     r"^=*\s*(\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b.*) in [\d.]+s", re.M
 )
 _JS_TOTALS = re.compile(r"^\s*Tests:?\s+(.*\b[1-9]\d* (?:passed|failed)\b.*)$", re.M)
+# Cargo and Deno say "ok" for an empty run too, and Cargo prints one such line per crate.
 _TEST_PASSED = re.compile(
-    r"\b[1-9]\d* (?:passed|passing|successes)\b|^OK(?:\s|$)|^ok\s+|^PASS\b|test result: ok|"
+    r"\b[1-9]\d* (?:passed|passing|successes)\b|^OK(?:\s|$)|^ok\s+(?!\| 0 passed)|^PASS\b|"
+    r"test result: ok(?!\. 0 passed)|"
     r"^Tests run: [1-9]\d*, Failures: 0, Errors: 0|^BUILD SUCCESS(?:FUL)?\b|^Passed!|^[#ℹ] pass [1-9]",
     re.MULTILINE,
 )
