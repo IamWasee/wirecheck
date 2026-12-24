@@ -89,6 +89,167 @@ def test_declared_dependencies_from_many_formats(tmp_path):
     assert {"requests", "pyyaml", "pytest", "httpx", "black", "mylib", "click"} <= names
 
 
+@pytest.mark.parametrize(("manifest", "prefix"), [("pyproject.toml", "tool.hatch."), ("hatch.toml", "")])
+def test_hatch_dependencies_from_all_environments(tmp_path, manifest, prefix):
+    write(
+        tmp_path,
+        {
+            manifest: f"""
+                [{prefix}envs.default]
+                dependencies = ["Polars>=1", "Foo_Bar[extra]; python_version >= '3.11'"]
+                [{prefix}envs.test]
+                extra-dependencies = ["PyYAML", "helper @ https://example.invalid/helper.whl"]
+                [{prefix}envs.docs]
+                dependencies = ["sphinx"]
+                [{prefix}envs.empty]
+                dependencies = []
+                [{prefix}envs.default.scripts]
+                unrelated = "ignored-package"
+            """,
+        },
+    )
+    assert declared_distributions(tmp_path) == {"polars", "foo-bar", "pyyaml", "helper", "sphinx"}
+
+
+def test_hatch_ignores_non_dependency_fields_and_invalid_shapes(tmp_path):
+    write(
+        tmp_path,
+        {
+            "hatch.toml": """
+                [envs.default]
+                dependencies = ["polars", 42]
+                extra-dependencies = { not_a_dependency = "1" }
+                [envs.docs]
+                dependencies = "not-a-list"
+                features = ["also-not-a-dependency"]
+            """,
+            "requirements.txt": "click",
+        },
+    )
+    assert declared_distributions(tmp_path) == {"polars", "click"}
+
+
+@pytest.mark.parametrize(
+    ("standalone", "expected"),
+    [
+        ('[envs.test]\ndependencies = ["standalone"]', {"project-dep", "standalone"}),
+        ("[envs]", {"project-dep"}),
+        ('[build]\ndirectory = "dist"', {"project-dep", "embedded"}),
+        ("[envs.default\ndependencies = [", {"project-dep"}),
+    ],
+)
+def test_hatch_standalone_envs_shallow_override_embedded(tmp_path, standalone, expected):
+    write(
+        tmp_path,
+        {
+            "pyproject.toml": """
+                [project]
+                dependencies = ["project-dep"]
+                [tool.hatch.envs.default]
+                dependencies = ["embedded"]
+            """,
+            "hatch.toml": standalone,
+        },
+    )
+    assert declared_distributions(tmp_path) == expected
+
+
+def test_hatch_standalone_override_in_staged_tree(tmp_path):
+    import subprocess
+
+    from wirecheck.gitdiff import StagedTree
+
+    write(
+        tmp_path,
+        {
+            "pyproject.toml": '[tool.hatch.envs.default]\ndependencies = ["embedded"]',
+            "hatch.toml": '[envs.test]\nextra-dependencies = ["standalone"]',
+        },
+    )
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    (tmp_path / "hatch.toml").write_text('[build]\ndirectory = "dist"')
+    oracle = DependencyOracle(tmp_path, set(), staged_tree=StagedTree.load(tmp_path))
+    assert oracle.declared == {"standalone"}
+
+
+def test_hatch_stale_embedded_dependency_still_flagged_by_cli(tmp_path, capsys):
+    write(
+        tmp_path,
+        {
+            "pyproject.toml": '[tool.hatch.envs.default]\ndependencies = ["review-embed-stale-aaa"]',
+            "hatch.toml": '[envs.default]\ndependencies = ["review-standalone-live-bbb"]',
+            "example.py": "import review_embed_stale_aaa\nimport review_standalone_live_bbb\n",
+        },
+    )
+    exit_code = cli.main(["check", "--root", str(tmp_path), "--files", "example.py", "--format", "json"])
+    output = json.loads(capsys.readouterr().out)
+    findings = [f for f in output["findings"] if f["rule"] == "WC102"]
+    assert len(findings) == 1 and "review_embed_stale_aaa" in findings[0]["message"]
+    assert exit_code == 1
+
+
+def test_malformed_hatch_does_not_hide_other_manifests(tmp_path):
+    write(tmp_path, {"hatch.toml": "[envs.default\ndependencies = [", "requirements.txt": "click"})
+    assert declared_distributions(tmp_path) == {"click"}
+
+
+@pytest.mark.parametrize(("manifest", "prefix"), [("pyproject.toml", "tool.hatch."), ("hatch.toml", "")])
+def test_hatch_dependencies_in_staged_tree(tmp_path, manifest, prefix):
+    import subprocess
+
+    from wirecheck.gitdiff import StagedTree
+
+    write(
+        tmp_path,
+        {
+            manifest: f"""
+                [{prefix}envs.default]
+                dependencies = ["polars"]
+                [{prefix}envs.test]
+                extra-dependencies = ["duckdb"]
+            """,
+        },
+    )
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True)
+    (tmp_path / manifest).write_text(f"[{prefix}envs.default]\ndependencies = ['unrelated']\n")
+    oracle = DependencyOracle(tmp_path, set(), staged_tree=StagedTree.load(tmp_path))
+    assert oracle.declared == {"polars", "duckdb"}
+
+
+@pytest.mark.parametrize(
+    ("manifest", "prefix"),
+    [
+        ("pyproject.toml", "tool.hatch."),
+        ("hatch.toml", ""),
+        ("service/hatch.toml", ""),
+    ],
+)
+def test_hatch_declared_imports_pass_cli(tmp_path, capsys, manifest, prefix):
+    write(
+        tmp_path,
+        {
+            manifest: f"""
+                [{prefix}envs.default]
+                dependencies = ["wirecheck-hatch-declared-one"]
+                [{prefix}envs.test]
+                extra-dependencies = ["wirecheck-hatch-declared-two"]
+            """,
+            "service/example.py": """
+                import wirecheck_hatch_declared_one
+                import wirecheck_hatch_declared_two
+                import wirecheck_hatch_missing
+            """,
+        },
+    )
+    exit_code = cli.main(["check", "--root", str(tmp_path), "--files", "service/example.py", "--format", "json"])
+    output = json.loads(capsys.readouterr().out)
+    findings = [f for f in output["findings"] if f["rule"] == "WC102"]
+    assert len(findings) == 1 and "wirecheck_hatch_missing" in findings[0]["message"]
+    assert exit_code == 1
+
+
 def test_setup_cfg_inline_and_multiline_requirements(tmp_path):
     write(
         tmp_path,
