@@ -1,5 +1,6 @@
 """Honesty rules WC401–WC404."""
 
+import json
 from textwrap import dedent
 
 import pytest
@@ -148,6 +149,150 @@ def test_wc403_skip_added(repo):
     )
     (f,) = findings_for(repo.check(), "WC403")
     assert "skipped" in f.message and f.severity.value == "error"
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "pytest.skip('later', allow_module_level=True)",
+        "pytest.skip(allow_module_level=True, reason='later')",
+        "pytest.skip(allow_module_level=True)",
+        "pytest.skip(reason=None, allow_module_level=True)",
+        "import pytest as pt\npt.skip('later', allow_module_level=True)",
+        "from pytest import skip\nskip('later', allow_module_level=True)",
+        "from pytest import skip as skip_all\nskip_all(allow_module_level=True)",
+    ],
+)
+def test_wc403_module_skip_added(repo, statement):
+    text = dedent(BASE["tests/test_pay.py"])
+    repo.write({"tests/test_pay.py": text.replace("def test_charge():", statement + "\n\ndef test_charge():")})
+    hits = findings_for(repo.check(), "WC403")
+    assert {f.symbol for f in hits} == {"test_charge", "test_negative"}
+    assert all(f.severity.value == "error" and "now skipped" in f.message for f in hits)
+
+
+def test_wc403_module_skip_applies_to_class_tests_and_late_calls(repo):
+    text = (
+        dedent(BASE["tests/test_pay.py"])
+        + "\nclass TestCharge:\n    def test_class(self):\n        assert charge(2) == 200\n"
+    )
+    repo.write({"tests/test_pay.py": text}).commit("class test")
+    repo.write({"tests/test_pay.py": text + "\npytest.skip('later', allow_module_level=True)\n"})
+    hits = findings_for(repo.check(), "WC403")
+    assert {f.symbol for f in hits} == {"test_charge", "test_negative", "TestCharge.test_class"}
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "import sys\nif sys.platform == 'win32':\n    pytest.skip('Windows', allow_module_level=True)",
+        "def helper():\n    pytest.skip('helper', allow_module_level=True)",
+        "try:\n    pytest.skip('maybe', allow_module_level=True)\nexcept ValueError:\n    pass",
+        "pytest.skip('later')",
+        "pytest.skip('later', allow_module_level=False)",
+        "pytest.skip('later', allow_module_level=enabled)",
+        "pytest.skip('later', allow_module_level=True, **options)",
+        "pytest.skip('later', allow_module_level=1)",
+        "pytest.skip('later', allow_module_level=True, other=True)",
+        "other.skip('later', allow_module_level=True)",
+        "pytest = other\npytest.skip('later', allow_module_level=True)",
+        "import pytest as pt\nif enabled:\n    pt = other\npt.skip('later', allow_module_level=True)",
+        "from pytest import skip as skip_all\nimport other as skip_all\nskip_all(allow_module_level=True)",
+        "import pytest as pt\npt.skip = other\npytest.skip('later', allow_module_level=True)",
+        "from other import *\npytest.skip('later', allow_module_level=True)",
+        "from other import skip\nskip('later', allow_module_level=True)",
+        "del pytest\npytest.skip('later', allow_module_level=True)",
+        "setattr(pytest, 'skip', other)\npytest.skip('later', allow_module_level=True)",
+        "monkeypatch.setattr(pytest, 'skip', other)\npytest.skip('later', allow_module_level=True)",
+        "exec('pytest = other')\npytest.skip('later', allow_module_level=True)",
+        "globals()['pytest'] = other\npytest.skip('later', allow_module_level=True)",
+        "match value:\n    case pytest:\n        pass\npytest.skip('later', allow_module_level=True)",
+        "class Helper:\n    pytest.skip('class', allow_module_level=True)",
+        "pytest_alias = pytest\npytest_alias.skip = lambda *a, **kw: None\npytest.skip('later', allow_module_level=True)",
+        "pytest.__dict__['skip'] = lambda *a, **kw: None\npytest.skip('later', allow_module_level=True)",
+        "namespace = vars(pytest)\nnamespace['skip'] = lambda *a, **kw: None\npytest.skip('later', allow_module_level=True)",
+        "pytest.__dict__.update(skip=lambda *a, **kw: None)\npytest.skip('later', allow_module_level=True)",
+        "vars(pytest)['skip'] = lambda *a, **kw: None\npytest.skip('later', allow_module_level=True)",
+        "pytest.skip(42, allow_module_level=True)",
+        "pytest.skip(-1, allow_module_level=True)",
+        "pytest.skip(reason=not enabled, allow_module_level=True)",
+        "pytest.skip(reason=True, allow_module_level=True)",
+        "pytest.skip(reason=[1], allow_module_level=True)",
+    ],
+)
+def test_wc403_silent_for_non_module_or_ambiguous_skip(repo, statement):
+    text = dedent(BASE["tests/test_pay.py"])
+    repo.write({"tests/test_pay.py": text.replace("def test_charge():", statement + "\n\ndef test_charge():")})
+    assert not findings_for(repo.check(), "WC403")
+
+
+def test_wc403_silent_for_existing_module_skip_or_alias_change(repo):
+    text = dedent(BASE["tests/test_pay.py"])
+    text = text.replace("def test_charge():", "pytest.skip('later', allow_module_level=True)\n\ndef test_charge():")
+    repo.write({"tests/test_pay.py": text}).commit("already skipped")
+    repo.write(
+        {"tests/test_pay.py": text.replace("import pytest", "import pytest as pt").replace("pytest.skip(", "pt.skip(")}
+    )
+    assert not findings_for(repo.check(), "WC403")
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (
+            "pytestmark = pytest.mark.skip(reason='already')",
+            "pytestmark = pytest.mark.skip(reason='already')\npytest.skip('later', allow_module_level=True)",
+        ),
+        ("pytestmark = pytest.mark.skip(reason='already')", "pytest.skip('later', allow_module_level=True)"),
+        ("pytest.skip('already', allow_module_level=True)", "pytestmark = pytest.mark.skip(reason='later')"),
+    ],
+)
+def test_wc403_silent_for_equivalent_unconditional_module_skips(repo, before, after):
+    text = dedent(BASE["tests/test_pay.py"])
+    repo.write({"tests/test_pay.py": text.replace("def test_charge():", before + "\n\ndef test_charge():")}).commit()
+    repo.write({"tests/test_pay.py": text.replace("def test_charge():", after + "\n\ndef test_charge():")})
+    assert not findings_for(repo.check(), "WC403")
+
+
+@pytest.mark.parametrize(
+    "decorator, expected",
+    [
+        ("@pytest.mark.skip(reason='already')", {"test_negative"}),
+        ("@pytest.mark.skipif(False, reason='conditional')", {"test_charge", "test_negative"}),
+        ("@pytest.mark.xfail(reason='expected failure')", {"test_charge", "test_negative"}),
+    ],
+)
+def test_wc403_module_skip_only_newly_skips_tests(repo, decorator, expected):
+    text = dedent(BASE["tests/test_pay.py"]).replace("def test_charge():", decorator + "\ndef test_charge():")
+    repo.write({"tests/test_pay.py": text}).commit()
+    repo.write(
+        {"tests/test_pay.py": text.replace(decorator, "pytest.skip('later', allow_module_level=True)\n\n" + decorator)}
+    )
+    hits = findings_for(repo.check(), "WC403")
+    assert {f.symbol for f in hits} == expected
+    assert all(f.severity.value == "error" for f in hits)
+
+
+def test_wc403_reparses_stale_module_skip_cache(repo):
+    text = dedent(BASE["tests/test_pay.py"])
+    repo.write(
+        {
+            "tests/test_pay.py": text.replace(
+                "def test_charge():", "pytest.skip(allow_module_level=True)\n\ndef test_charge():"
+            )
+        }
+    )
+    repo.check(use_cache=True)
+    cache = repo.root / ".wirecheck" / "cache.json"
+    saved = json.loads(cache.read_text(encoding="utf-8"))
+    saved["schema"] = 11  # old parser facts did not include module-level skip calls
+    for module in saved["files"].values():
+        if module["path"] == "tests/test_pay.py":
+            for symbol in module["symbols"].values():
+                symbol["test_skips"] = []
+    cache.write_text(json.dumps(saved), encoding="utf-8")
+    hits = findings_for(repo.check(use_cache=True), "WC403")
+    assert {f.symbol for f in hits} == {"test_charge", "test_negative"}
 
 
 def test_wc403_assertions_removed(repo):
