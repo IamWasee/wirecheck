@@ -27,6 +27,7 @@ from .model import (
     AttrRef,
     CallSite,
     ClassInfo,
+    DynamicImport,
     ImportRef,
     Marker,
     MemberAccess,
@@ -43,7 +44,7 @@ _CONFIG_NAMES = {"setup.cfg", "Procfile", "Dockerfile", "Makefile", "tox.ini"}
 # Matches start only at a word boundary and never backtrack, so long tokens (base64 in
 # recorded test fixtures, minified JSON) cost linear time instead of quadratic.
 _CONFIG_IDENT_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*+(?:[.:][A-Za-z_][A-Za-z0-9_]*+)+")
-_CACHE_SCHEMA = 16
+_CACHE_SCHEMA = 17
 _MODULE_DUNDERS = {
     "__file__",
     "__name__",
@@ -901,6 +902,7 @@ def _module_from_dict(d: dict) -> Module:
     d["imports"] = [ImportRef(**i) for i in d["imports"]]
     d["attr_refs"] = _Deferred(d["attr_refs"], lambda a: AttrRef(a[0], a[1], a[2]))
     d["name_loads"] = _Deferred(d["name_loads"], lambda n: NameUse(n[0], n[1]))
+    d["dynamic_import_calls"] = [DynamicImport(**c) for c in d.get("dynamic_import_calls", [])]
     d["classes"] = {
         k: ClassInfo(
             **{
