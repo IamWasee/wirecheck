@@ -87,6 +87,7 @@ wirecheck check --report summary.md
 | Where | How |
 | --- | --- |
 | **Claude Code** | `wirecheck install claude` adds two hooks to `.claude/settings.json`: a fast check after every `Edit`/`Write` (feedback while it works) and a full gate on `Stop` (the agent cannot finish while errors remain; a loop guard lets it stop if it truly cannot fix them). |
+| **Gemini CLI** | `wirecheck install gemini` adds two hooks to `.gemini/settings.json`: a fast check after every `write_file`/`replace` (feedback while it works) and a full gate on `AfterAgent` (the agent cannot finish while errors remain; a loop guard lets it stop if it truly cannot fix them). |
 | **Any MCP client** (Codex, Gemini CLI, Cursor, Claude Code) | `wirecheck mcp` serves `wirecheck_check`, `wirecheck_context`, `wirecheck_contracts`, `wirecheck_lookup`. |
 | **Git** | `wirecheck install git` adds a pre-commit hook that checks staged changes. |
 | **Pull requests** | the GitHub Action annotates the diff and uploads SARIF to code scanning (below). |
