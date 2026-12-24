@@ -22,7 +22,8 @@
   installed only there was an error when wirecheck ran through uvx, pipx or a global install.
 - Python files that are input for tests (`tests/data/...` without an `__init__.py`) are not judged.
 - WC102 reads more dependency declarations: `setup.cfg` written on one line (#57), conda packages with a channel (#59),
-  files included with `-r` (#62), Hatch environments (#64) and UTF-16 requirements files, also with `--staged` (#141).
+  files included with `-r` (#62), Hatch environments (#64), UTF-16 requirements files, also with `--staged` (#141), and names such as
+  `install_requires=REQS` in `setup.py` (#145).
 - WC102 knows more packages whose import name is different (#63) and the standard library modules of newer
   Pythons (#123).
 - WC401 follows import aliases of `ABC` and `Protocol` (#124).
@@ -30,6 +31,7 @@
 - WC503 leaves a bare `except` alone when it ends in `raise` (#140).
 
 **Catches more**
+- WC105 and WC201 follow a class with an all-capital name, such as `DB()` (#144).
 - WC403 notices a module-level skip that switches off a whole test file (#66).
 - "All tests pass" claims: Mocha's "N failing" is a failed run (#118), and a run of 0 tests proves nothing (#119).
 - `#[test]` lines in Rust source files count as added tests (#117).
