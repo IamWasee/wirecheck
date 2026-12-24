@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from . import __version__
 from .model import Finding, Severity
@@ -228,7 +229,7 @@ def to_sarif_obj(result: Any) -> dict:
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": _relpath(f.path, root), "uriBaseId": "%SRCROOT%"},
+                        "artifactLocation": {"uri": quote(_relpath(f.path, root)), "uriBaseId": "%SRCROOT%"},
                         "region": {"startLine": max(1, int(f.line or 1))},
                     }
                 }
