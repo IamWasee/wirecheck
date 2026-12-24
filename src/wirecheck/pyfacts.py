@@ -272,6 +272,11 @@ def test_facts(node: FunctionNode) -> tuple[int, list[str]]:
             if isinstance(test, ast.Constant) and bool(test.value):
                 continue  # `assert True` proves nothing
             asserts += 1
+        elif isinstance(sub, ast.Raise):
+            exc = sub.exc.func if isinstance(sub.exc, ast.Call) else sub.exc
+            name = dotted(exc)
+            if name in ("unittest.SkipTest", "SkipTest"):
+                skips.append(name)
         elif isinstance(sub, ast.Call):
             name = dotted(sub.func)
             last = name.rsplit(".", 1)[-1]

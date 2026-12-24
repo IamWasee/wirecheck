@@ -1,5 +1,6 @@
 """Existence rules WC101–WC105: positives and the near misses that must stay silent."""
 
+import sys
 from textwrap import dedent
 
 import pytest
@@ -373,11 +374,20 @@ def test_wc105_unchanged_lines_are_not_judged(repo):
     assert not findings_for(repo.check(), "WC105")
 
 
+def test_syntax_error_names_the_running_python(tmp_path):
+    repo = Repo(tmp_path).write({"app/__init__.py": ""}).commit()
+    repo.write({"app/new.py": "x =\n"})
+    (f,) = findings_for(repo.check(), "WC100")
+    assert f.severity.value == "error" and f.line == 1
+    assert f"Python {sys.version_info.major}.{sys.version_info.minor} cannot parse this file" in f.message
+
+
 def test_syntax_error_already_present_at_base_is_information(tmp_path):
     repo = Repo(tmp_path).write({"app/__init__.py": "", "app/old.py": "print 'py2'\n"}).commit()
     repo.write({"app/old.py": "print 'py2'\nx = 1\n"})
     (f,) = findings_for(repo.check(), "WC100")
     assert f.severity.value == "info" and f.line == 1
+    assert f"Python {sys.version_info.major}.{sys.version_info.minor}" in f.message
 
 
 def test_mixin_enums_and_suppressed_attribute_errors_are_silent(tmp_path):
