@@ -79,7 +79,7 @@ def _read_report(arg: str | None) -> str | None:
     if arg is None:
         return None
     if arg == "-":
-        return sys.stdin.read()
+        return sys.stdin.buffer.read().decode("utf-8", "replace")
     try:
         return Path(arg).read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
