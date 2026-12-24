@@ -1,4 +1,5 @@
 import json
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -163,6 +164,42 @@ def test_gitlab_repeated_finding_gets_its_own_fingerprint(tmp_path):
 
 def test_gitlab_empty_report(tmp_path):
     assert json.loads(report.render(make(tmp_path, []), "gitlab")) == []
+
+
+def test_junit_report_counts_and_severities(tmp_path):
+    root = ET.fromstring(report.render(make(tmp_path), "junit"))
+    assert root.tag == "testsuites"
+    (suite,) = root.findall("testsuite")
+    assert suite.attrib == {"name": "wirecheck", "tests": "3", "failures": "1", "errors": "0", "skipped": "0"}
+    cases = suite.findall("testcase")
+    assert [case.get("name") for case in cases] == [
+        "WC305 app/core.py:7",
+        "WC402 app/users.py:3",
+        "WC105 app/users.py:12",
+    ]
+    by_name = {case.get("name"): case for case in cases}
+    failure = by_name["WC105 app/users.py:12"].find("failure")
+    assert failure is not None and failure.get("type") == "WC105"
+    assert "find_by_email" in failure.get("message") and "get_by_email" in failure.text
+    for name in ("WC305 app/core.py:7", "WC402 app/users.py:3"):
+        assert by_name[name].find("failure") is None
+        assert by_name[name].find("system-out") is not None
+
+
+def test_junit_escapes_special_characters(tmp_path):
+    finding = Finding("WC105", Severity.ERROR, "app/users.py", 12, 'bad <tag> & "quoted" name')
+    out = report.render(make(tmp_path, [finding]), "junit")
+    assert "<tag>" not in out and "&lt;tag&gt;" in out and "&amp;" in out and "&quot;quoted&quot;" in out
+    failure = ET.fromstring(out).find("testsuite/testcase/failure")
+    assert failure.get("message") == 'bad <tag> & "quoted" name'
+
+
+def test_junit_empty_report_has_one_passing_case(tmp_path):
+    root = ET.fromstring(report.render(make(tmp_path, []), "junit"))
+    (suite,) = root.findall("testsuite")
+    assert suite.attrib["tests"] == "1" and suite.attrib["failures"] == "0"
+    (case,) = suite.findall("testcase")
+    assert case.get("name") == "no findings" and list(case) == []
 
 
 def test_github_annotations_escape(tmp_path):
