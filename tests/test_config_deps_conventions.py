@@ -219,6 +219,42 @@ def test_conda_dependencies_key_with_comment_is_declared(tmp_path):
     assert "conda-forge" not in names
 
 
+@pytest.mark.parametrize(
+    "module, dist",
+    [
+        ("bson", "pymongo"),
+        ("gridfs", "pymongo"),
+        ("win32con", "pywin32"),
+        ("win32gui", "pywin32"),
+        ("win32com", "pywin32"),
+        ("pythoncom", "pywin32"),
+        ("pywintypes", "pywin32"),
+        ("Cryptodome", "pycryptodomex"),
+        ("cv2", "opencv-contrib-python-headless"),
+        ("imblearn", "imbalanced-learn"),
+        ("skopt", "scikit-optimize"),
+        ("community", "python-louvain"),
+        ("pywt", "PyWavelets"),
+        ("pylab", "matplotlib"),
+        ("pyximport", "cython"),
+        ("pynvml", "nvidia-ml-py"),
+        ("cpuinfo", "py-cpuinfo"),
+        ("wx", "wxPython"),
+        ("AppKit", "pyobjc"),
+        ("AppKit", "pyobjc-framework-Cocoa"),
+        ("board", "adafruit-blinka"),
+        ("bluetooth", "pybluez"),
+        ("memcache", "python-memcached"),
+        ("telebot", "pyTelegramBotAPI"),
+    ],
+)
+def test_import_name_that_differs_from_the_package_is_declared(tmp_path, module, dist):
+    write(tmp_path, {"requirements.txt": f"{dist}\n"})
+    assert DependencyOracle(tmp_path, set()).classify(module) == "declared"
+    write(tmp_path, {"requirements.txt": "requests\n"})
+    assert DependencyOracle(tmp_path, set()).classify(module) != "declared"
+
+
 # conventions ----------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "name, style",
