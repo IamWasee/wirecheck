@@ -1,12 +1,15 @@
 """Part B: project index, class table, name and callee resolution, cache."""
 
+import json
 from textwrap import dedent
 
 import pytest
 
+from wirecheck import __version__
 from wirecheck import index as index_mod
 from wirecheck.config import Config
 from wirecheck.index import build_index, module_name_for
+from wirecheck.model import Module
 
 
 def make(tmp_path, files: dict[str, str], use_cache: bool = False):
@@ -123,6 +126,82 @@ def test_cache_round_trip_preserves_every_fact(tmp_path):
     assert second.stats["parsed"] == 0
     for name, mod in first.modules.items():
         assert second.modules[name] == mod
+
+
+def test_cache_keeps_modules_not_serialized_copies(tmp_path):
+    first = make(tmp_path, FILES, use_cache=True)
+    assert first._parse_used
+    assert all(isinstance(mod, Module) for mod in first._parse_used.values())
+    first.save_cache()
+    second = build_index(tmp_path, Config(root=tmp_path), use_cache=True)
+    assert second.stats["parsed"] == 0
+    # Every loaded entry was consumed into a module; no serialized copy remains.
+    assert second._parse_cache == {}
+    assert all(isinstance(mod, Module) for mod in second._parse_used.values())
+    for name, mod in first.modules.items():
+        assert second.modules[name] == mod
+
+
+def test_save_cache_streams_one_module_at_a_time(tmp_path, monkeypatch):
+    first = make(tmp_path, FILES, use_cache=True)
+    real_dumps = json.dumps
+    seen = []
+
+    def guard(obj, *args, **kwargs):
+        seen.append(obj)
+        assert not (isinstance(obj, dict) and "files" in obj), "whole cache serialized at once"
+        return real_dumps(obj, *args, **kwargs)
+
+    monkeypatch.setattr(index_mod.json, "dumps", guard)
+    first.save_cache()
+    monkeypatch.undo()
+    # One dump per module plus its key, never one dump for the whole cache.
+    assert sum(isinstance(obj, dict) for obj in seen) == len(first._parse_used)
+    second = build_index(tmp_path, Config(root=tmp_path), use_cache=True)
+    assert second.stats["parsed"] == 0
+    for name, mod in first.modules.items():
+        assert second.modules[name] == mod
+
+
+def test_parse_cached_returns_an_independent_copy(tmp_path):
+    first = make(tmp_path, {"a.py": "X = 1\n"}, use_cache=True)
+    first.save_cache()
+    base = first.parse_cached("X = 1\n", "a.py", "a", False)
+    base.importable = False
+    base.symbols.clear()
+    assert first.modules["a"].importable
+    assert "X" in first.modules["a"].symbols
+    again = first.parse_cached("X = 1\n", "a.py", "a", False)
+    assert again.importable and "X" in again.symbols
+
+
+def test_corrupt_cache_entry_is_reparsed_and_rewritten(tmp_path):
+    (tmp_path / "a.py").write_text("X = 1\n")
+    key = index_mod._cache_key("X = 1\n", "a.py", "a", False)
+    cache = tmp_path / ".wirecheck" / "cache.json"
+    cache.parent.mkdir()
+    cache.write_text(
+        json.dumps({"schema": index_mod._CACHE_SCHEMA, "version": __version__, "files": {key: {"bogus": 1}}})
+    )
+    first = build_index(tmp_path, Config(root=tmp_path), use_cache=True)
+    assert first.stats["parsed"] == 1 and "X" in first.modules["a"].symbols
+    first.save_cache()
+    second = build_index(tmp_path, Config(root=tmp_path), use_cache=True)
+    assert second.stats["parsed"] == 0 and second.modules["a"] == first.modules["a"]
+
+
+def test_parallel_pool_failure_falls_back_to_serial(tmp_path, monkeypatch):
+    files = {f"pkg/m{i}.py": f"VALUE_{i} = {i}\n" for i in range(12)}
+    files["pkg/__init__.py"] = ""
+    serial = make(tmp_path, files)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("no pool")
+
+    monkeypatch.setattr(index_mod, "_PARALLEL_THRESHOLD", 2)
+    monkeypatch.setattr(index_mod.concurrent.futures, "ProcessPoolExecutor", boom)
+    fallback = build_index(tmp_path, Config(root=tmp_path), use_cache=False)
+    assert serial.modules == fallback.modules
 
 
 def test_parallel_parse_matches_serial(tmp_path, monkeypatch):
