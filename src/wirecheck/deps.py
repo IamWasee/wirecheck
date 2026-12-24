@@ -212,8 +212,23 @@ def _parse_manifests(files: dict[str, str]) -> set[str]:
             pass
     for env in ("environment.yml", "environment.yaml"):
         if env in files:
-            lines = [ln.strip().lstrip("-").strip() for ln in files[env].splitlines()]
-            names |= _names_from_requirements([ln.split("=")[0] for ln in lines if ln and ":" not in ln])
+            in_channels = False
+            specs = []
+            for raw in files[env].splitlines():
+                stripped = raw.split(" #")[0].strip()
+                if stripped == "channels:":
+                    in_channels = True
+                    continue
+                if stripped and not raw[:1].isspace() and stripped.endswith(":"):
+                    in_channels = False
+                if in_channels or not stripped:
+                    continue
+                # Conda may qualify a package with its channel, as in
+                # ``conda-forge::polars=1.0``; only the package name matters.
+                line = stripped.lstrip("-").strip().split("::", 1)[-1].strip()
+                if ":" not in line:
+                    specs.append(line.split("=")[0])
+            names |= _names_from_requirements(specs)
     # Home Assistant integrations declare libraries in custom_components/*/manifest.json.
     for path, text in files.items():
         if not path.endswith("manifest.json"):
