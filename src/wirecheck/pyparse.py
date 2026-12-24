@@ -402,15 +402,22 @@ class _Collector(ast.NodeVisitor):
         self.generic_visit(node)
 
     def _read_dunder_all(self, value: ast.expr, extend: bool = False) -> None:
-        names: list[str] = []
+        lines: dict[str, int] = {}
+        partial = not isinstance(value, (ast.List, ast.Tuple, ast.Set))
         if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
             for elt in value.elts:
                 if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                    names.append(elt.value)
+                    lines[elt.value] = elt.lineno
+                else:
+                    partial = True
         if extend and self.mod.dunder_all is not None:
-            self.mod.dunder_all.extend(names)
+            self.mod.dunder_all.extend(lines)
+            self.mod.dunder_all_lines.update(lines)
+            self.mod.dunder_all_partial |= partial
         else:
-            self.mod.dunder_all = names
+            self.mod.dunder_all = list(lines)
+            self.mod.dunder_all_lines = lines
+            self.mod.dunder_all_partial = partial
 
     # -- imports -------------------------------------------------------------
     def visit_Import(self, node: ast.Import) -> None:
@@ -615,6 +622,8 @@ class _Collector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "__all__":
+            self.mod.dunder_all_partial = True
         site = pyfacts.call_site(node)
         if self.call_error_depth:
             site.expects_error = True
