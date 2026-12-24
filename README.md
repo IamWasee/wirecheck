@@ -259,9 +259,9 @@ shop/repo.py:
 | | [WC103 unresolved-module-attribute](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC103.md) | `utils.slugify_title()` when `utils` has no such function |
 | | [WC104 undefined-name](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC104.md) | a name used but never defined or imported |
 | | [WC105 unknown-member](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC105.md) | `self.repo.find_by_email()` when the repository class has `get_by_email` |
-| **Interface** | WC201 bad-call | wrong keyword, too many or missing arguments to a project function, method or class |
-| | WC202 broken-caller | a signature change that breaks call sites the change did not touch |
-| | WC203 dangling-reference | a renamed or deleted symbol or module that other files still use |
+| **Interface** | [WC201 bad-call](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC201.md) | wrong keyword, too many or missing arguments to a project function, method or class |
+| | [WC202 broken-caller](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC202.md) | a signature change that breaks call sites the change did not touch |
+| | [WC203 dangling-reference](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC203.md) | a renamed or deleted symbol or module that other files still use |
 | **Wiring** | WC301 orphan-symbol | a new function or class nothing uses (or only tests use) |
 | | WC302 unwired-module | a new module nothing imports and no entry point loads |
 | | WC303 missed-registration | a new module next to siblings that a hub registers, missing from the hub |
