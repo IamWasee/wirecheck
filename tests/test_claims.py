@@ -401,6 +401,21 @@ def test_no_tests_collected_is_inconclusive(tmp_path):
     assert _test_result(tmp_path, "pytest -q", "no tests ran in 0.03s") == "unknown"
 
 
+def test_a_run_of_zero_tests_is_inconclusive(tmp_path):
+    empty = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\n"
+    five = "running 5 tests\n.....\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\n"
+    broken = "running 1 test\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+    assert _test_result(tmp_path, "cargo test", empty) == "unknown"
+    assert _test_result(tmp_path, "cargo test", empty + "   Doc-tests app\n\n" + empty) == "unknown"
+    assert _test_result(tmp_path, "deno test", "ok | 0 passed | 0 failed (0ms)") == "unknown"
+    # One crate with tests settles it, whichever block comes first.
+    assert _test_result(tmp_path, "cargo test", five + empty) == "backed"
+    assert _test_result(tmp_path, "cargo test", empty + five) == "backed"
+    assert _test_result(tmp_path, "cargo test", empty + broken) == "contradicted"
+    assert _test_result(tmp_path, "cargo test", empty.replace("0 passed", "10 passed")) == "backed"
+    assert _test_result(tmp_path, "deno test", "ok | 3 passed | 0 failed (12ms)") == "backed"
+
+
 def test_report_without_a_diff_does_not_accuse_the_agent(tmp_path):
     from wirecheck.engine import run_check
 
