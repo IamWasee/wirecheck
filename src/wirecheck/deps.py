@@ -211,7 +211,7 @@ def _parse_manifests(files: dict[str, str]) -> set[str]:
             in_channels = False
             specs = []
             for raw in files[env].splitlines():
-                stripped = raw.strip()
+                stripped = raw.split(" #")[0].strip()
                 if stripped == "channels:":
                     in_channels = True
                     continue
