@@ -254,7 +254,10 @@ def _apply(cfg: Config, data: dict) -> None:
     if "enable" in data:
         cfg.enable = {_rule_key(r) for r in data["enable"]}
     if "severity" in data:
-        cfg.severity = {str(k).upper(): Severity(str(v).lower()) for k, v in data["severity"].items()}
+        rule_ids = {name: rule_id for rule_id, name in ALL_RULES.items()}
+        cfg.severity = {
+            rule_ids.get(str(k).lower(), str(k).upper()): Severity(str(v).lower()) for k, v in data["severity"].items()
+        }
     if "fail_on" in data:
         cfg.fail_on = Severity(str(data["fail_on"]).lower())
     if "min_confidence" in data:
