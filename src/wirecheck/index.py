@@ -355,8 +355,10 @@ class ProjectIndex:
                 self._parse_used[key] = mod
                 return _module_from_dict(_module_to_dict(mod))
         mod = parse_module(source, rel, name, is_test=is_test)
+        if not self.use_cache:
+            return mod
         self.remember(key, mod)
-        return mod
+        return _module_from_dict(_module_to_dict(mod))
 
     def remember(self, key: str, mod: Module) -> None:
         if self.use_cache:

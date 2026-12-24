@@ -175,6 +175,18 @@ def test_parse_cached_returns_an_independent_copy(tmp_path):
     assert again.importable and "X" in again.symbols
 
 
+def test_parse_cached_copy_after_a_miss_does_not_reach_the_cache(tmp_path):
+    first = make(tmp_path, {"a.py": "Y = 2\n"}, use_cache=True)
+    base = first.parse_cached("X = 1\n", "a.py", "a", False)  # never indexed, so not in the cache
+    base.importable = False
+    base.symbols.clear()
+    first.save_cache()
+    (tmp_path / "a.py").write_bytes(b"X = 1\n")
+    second = build_index(tmp_path, Config(root=tmp_path), use_cache=True)
+    assert second.stats["cache_hits"] == 1
+    assert second.modules["a"].importable and "X" in second.modules["a"].symbols
+
+
 def test_corrupt_cache_entry_is_reparsed_and_rewritten(tmp_path):
     (tmp_path / "a.py").write_text("X = 1\n")
     key = index_mod._cache_key("X = 1\n", "a.py", "a", False)
