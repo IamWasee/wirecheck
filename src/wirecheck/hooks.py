@@ -1,4 +1,4 @@
-"""Agent and git integrations: Claude Code hooks and hook installers.
+"""Agent and git integrations: Claude Code hooks, Cursor hooks and hook installers.
 
 Claude Code hook protocol (https://code.claude.com/docs/en/hooks):
 
@@ -9,6 +9,16 @@ Claude Code hook protocol (https://code.claude.com/docs/en/hooks):
 * On exit 0 the hook may print one JSON object: ``{"decision": "block", "reason": ...}``
   for Stop and PostToolUse, ``hookSpecificOutput.additionalContext`` for non-blocking
   context, and ``systemMessage`` for a warning shown to the user.
+
+Cursor hook protocol (https://cursor.com/docs/agent/hooks):
+
+* Hooks live in ``.cursor/hooks.json`` with ``version`` 1. Common stdin fields include
+  ``conversation_id``, ``hook_event_name``, ``workspace_roots`` and ``transcript_path``.
+  ``afterFileEdit`` adds ``file_path`` and ``edits``. ``stop`` adds ``status`` and
+  ``loop_count``.
+* ``stop`` may print ``{"followup_message": ...}`` to submit one more user message.
+  Cursor documents no output fields for ``afterFileEdit``, so its context is best effort
+  and the ``stop`` hook is the gate that can send findings back to the agent.
 
 A wirecheck bug must never block an agent: every hook entry point swallows its own
 errors, prints nothing and exits 0.
@@ -155,13 +165,10 @@ def claude_stop(payload: dict) -> dict | None:
     return out
 
 
-def claude_post_tool(payload: dict) -> dict | None:
-    """Fast per-file check of the file an Edit/Write/MultiEdit just touched."""
-    tool_input = payload.get("tool_input") or {}
-    file_path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
+def _check_edited_file(cwd: Path, file_path: Any) -> Any | None:
+    """Fast per file check of one edited Python file, or None when it should be skipped."""
     if not file_path or not str(file_path).endswith(PY_SUFFIXES):
         return None
-    cwd = Path(payload.get("cwd") or os.getcwd())
     target = Path(file_path)
     if not target.is_absolute():
         target = cwd / target
@@ -173,13 +180,61 @@ def claude_post_tool(payload: dict) -> dict | None:
         if root is None or not target.is_relative_to(root):
             return None
     rel = target.relative_to(root).as_posix()
-    from . import engine, report
+    from . import engine
 
-    result = engine.run_check(root, paths=[rel], rules=set(engine.FAST_RULES), include_contracts=False)
+    return engine.run_check(root, paths=[rel], rules=set(engine.FAST_RULES), include_contracts=False)
+
+
+def claude_post_tool(payload: dict) -> dict | None:
+    """Fast per file check of the file an Edit/Write/MultiEdit just touched."""
+    tool_input = payload.get("tool_input") or {}
+    file_path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
+    cwd = Path(payload.get("cwd") or os.getcwd())
+    result = _check_edited_file(cwd, file_path)
+    if result is None:
+        return None
+    from . import report
+
     return report.claude_post_tool_payload(result)
 
 
-HOOKS = {"claude-stop": claude_stop, "claude-post-tool": claude_post_tool}
+def _cursor_workspace(payload: dict) -> Path:
+    roots = payload.get("workspace_roots")
+    if isinstance(roots, list):
+        for root in roots:
+            if isinstance(root, str) and root:
+                return Path(root)
+    return Path(payload.get("cwd") or os.environ.get("CURSOR_PROJECT_DIR") or os.getcwd())
+
+
+def cursor_stop(payload: dict) -> dict | None:
+    """Full gate on the working tree vs HEAD. None lets Cursor stop."""
+    if payload.get("status") in ("aborted", "error"):
+        return None
+    from . import engine, report
+
+    root = find_repo_root(_cursor_workspace(payload))
+    threshold = _fail_on(root)
+    result = engine.run_check(root, include_contracts=False)
+    return report.cursor_stop_payload(result, threshold)
+
+
+def cursor_after_file_edit(payload: dict) -> dict | None:
+    """Fast per file check of the file Cursor just edited."""
+    result = _check_edited_file(_cursor_workspace(payload), payload.get("file_path"))
+    if result is None:
+        return None
+    from . import report
+
+    return report.cursor_after_file_edit_payload(result)
+
+
+HOOKS = {
+    "claude-stop": claude_stop,
+    "claude-post-tool": claude_post_tool,
+    "cursor-stop": cursor_stop,
+    "cursor-after-file-edit": cursor_after_file_edit,
+}
 
 
 def run_hook(kind: str, stdin: IO[str] | None = None, stdout: IO[str] | None = None) -> int:
@@ -228,6 +283,8 @@ def _has_command(entries: Any, needle: str) -> bool:
     for group in entries:
         if not isinstance(group, dict):
             continue
+        if needle in str(group.get("command", "")):
+            return True
         for h in group.get("hooks") or []:
             if isinstance(h, dict) and needle in str(h.get("command", "")):
                 return True
@@ -281,6 +338,63 @@ def install_claude(root: Path, command: str | None = None) -> InstallResult:
         _atomic_write(backup, original)
     _atomic_write(path, json.dumps(data, indent=2) + "\n")
     return InstallResult(path, True, f"added {', '.join(added)} hook(s) to {path}", backup)
+
+
+def install_cursor(root: Path, command: str | None = None) -> InstallResult:
+    """Merge our afterFileEdit and stop hooks into `.cursor/hooks.json`, keeping everything else."""
+    command = command or wirecheck_command()
+    hooks_dir = root / ".cursor"
+    path = hooks_dir / "hooks.json"
+    original: str | None = None
+    data: dict = {}
+    if path.exists():
+        original = path.read_text(encoding="utf-8")
+        if original.strip():
+            try:
+                data = json.loads(original)
+            except ValueError as exc:
+                raise ValueError(f"{path} is not valid JSON ({exc}); fix it or remove it first") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"{path} does not contain a JSON object")
+    version = data.get("version")
+    if "version" in data and (not isinstance(version, int) or isinstance(version, bool) or version != 1):
+        raise ValueError(f'"version" in {path} is not 1; fix it or remove it first')
+    changed = "version" not in data
+    data["version"] = 1
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ValueError(f'"hooks" in {path} is not a JSON object')
+
+    added = []
+    wanted = [
+        ("afterFileEdit", "hook cursor-after-file-edit", 60, None),
+        ("stop", "hook cursor-stop", 180, 1),
+    ]
+    for event, sub, timeout, loop_limit in wanted:
+        entries = hooks.setdefault(event, [])
+        if not isinstance(entries, list):
+            raise ValueError(f'"hooks.{event}" in {path} is not a list')
+        if _has_command(entries, sub):
+            continue
+        entry: dict[str, Any] = {"command": f"{command} {sub}", "timeout": timeout}
+        if loop_limit is not None:
+            entry["loop_limit"] = loop_limit
+        entries.append(entry)
+        added.append(event)
+
+    if not added and not changed:
+        return InstallResult(path, False, f"wirecheck hooks already present in {path}")
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    backup = None
+    if original is not None:
+        backup = path.with_name(path.name + ".bak")
+        _atomic_write(backup, original)
+    _atomic_write(path, json.dumps(data, indent=2) + "\n")
+    if added:
+        message = f"added {', '.join(added)} hook(s) to {path}"
+    else:
+        message = f"added version 1 to {path}"
+    return InstallResult(path, True, message, backup)
 
 
 GIT_HOOK_MARKER = "# installed by wirecheck"

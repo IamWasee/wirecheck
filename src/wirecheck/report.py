@@ -1,5 +1,5 @@
 """Reporters: turn a check result into text, JSON, SARIF, GitHub annotations, GitLab Code Quality, Markdown,
-or the JSON a Claude Code hook prints.
+or the JSON an agent hook prints.
 
 Every reporter only reads the result; none of them decides pass or fail. The result
 object is duck-typed (``root``, ``base``, ``findings``, ``files_checked``,
@@ -420,8 +420,7 @@ def _at_or_above(result: Any, threshold: Severity) -> list[Finding]:
     return [f for f in _findings(result) if _severity(f).rank >= threshold.rank]
 
 
-def claude_stop_payload(result: Any, fail_on: Severity | str = Severity.ERROR) -> dict | None:
-    """None lets Claude stop; otherwise the Stop-hook JSON that blocks with a reason."""
+def _stop_reason(result: Any, fail_on: Severity | str, lower_label: str) -> str | None:
     if str(fail_on) == "never":
         return None
     threshold = fail_on if isinstance(fail_on, Severity) else Severity(str(fail_on))
@@ -444,8 +443,14 @@ def claude_stop_payload(result: Any, fail_on: Severity | str = Severity.ERROR) -
         "and say why in your final message. Then finish.",
     ]
     if others > 0:
-        outro.append(f"({others} lower-severity finding{'s' if others != 1 else ''} not listed.)")
-    return {"decision": "block", "reason": _agent_reason(blocking, getattr(result, "root", None), intro, outro)}
+        outro.append(f"({others} {lower_label} finding{'s' if others != 1 else ''} not listed.)")
+    return _agent_reason(blocking, getattr(result, "root", None), intro, outro)
+
+
+def claude_stop_payload(result: Any, fail_on: Severity | str = Severity.ERROR) -> dict | None:
+    """None lets Claude stop; otherwise the Stop-hook JSON that blocks with a reason."""
+    reason = _stop_reason(result, fail_on, "lower-severity")
+    return {"decision": "block", "reason": reason} if reason else None
 
 
 def claude_post_tool_payload(result: Any) -> dict | None:
@@ -480,3 +485,34 @@ def claude_post_tool_payload(result: Any) -> dict | None:
         ["Address these now if they apply."],
     )
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": context}}
+
+
+# Cursor hooks
+# Field names follow the Cursor hooks reference (https://cursor.com/docs/agent/hooks):
+#   stop:          {"followup_message": "..."}
+#   afterFileEdit: no output fields are documented, so context is best effort and the
+#                  stop hook is the gate that sends findings back to the agent.
+def cursor_stop_payload(result: Any, fail_on: Severity | str = Severity.ERROR) -> dict | None:
+    """None lets Cursor stop; otherwise the stop JSON that submits a followup message."""
+    reason = _stop_reason(result, fail_on, "lower severity")
+    return {"followup_message": reason} if reason else None
+
+
+def cursor_after_file_edit_payload(result: Any) -> dict | None:
+    """Context after an edit. Cursor may only log this, so stop remains the gate."""
+    findings = _findings(result)
+    if not findings:
+        return None
+    errors = [f for f in findings if _severity(f) is Severity.ERROR]
+    if errors:
+        n = len(errors)
+        intro = (
+            f"wirecheck: the edit you just made has {n} error{'s' if n != 1 else ''} against this repository "
+            f"code. Ground truth for each:"
+        )
+        outro = ["Fix these in your next edit before continuing."]
+    else:
+        intro = "wirecheck notes on the edit you just made. These may fail the final check:"
+        outro = ["Address these now if they apply."]
+    context = _agent_reason(findings, getattr(result, "root", None), intro, outro)
+    return {"additional_context": context}

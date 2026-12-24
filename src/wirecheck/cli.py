@@ -258,12 +258,14 @@ def cmd_explain(args: argparse.Namespace) -> int:
 
 
 def cmd_install(args: argparse.Namespace) -> int:
-    from .hooks import install_claude, install_git
+    from .hooks import install_claude, install_cursor, install_git
 
     root = _root(args.root)
     try:
         if args.target == "claude":
             res = install_claude(root)
+        elif args.target == "cursor":
+            res = install_cursor(root)
         else:
             res = install_git(root, force=args.force)
     except (ValueError, FileExistsError) as exc:
@@ -344,14 +346,14 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--list", dest="list_rules", action="store_true", help="list all rules and their defaults")
     e.set_defaults(func=cmd_explain)
 
-    i = sub.add_parser("install", help="install the Claude Code hooks or the git pre-commit hook")
-    i.add_argument("target", choices=("claude", "git"))
+    i = sub.add_parser("install", help="install the Claude Code, Cursor or git hooks")
+    i.add_argument("target", choices=("claude", "cursor", "git"))
     i.add_argument("--force", action="store_true", help="git: replace an existing pre-commit hook")
     add_root(i)
     i.set_defaults(func=cmd_install)
 
-    h = sub.add_parser("hook", help="run as a Claude Code hook (reads the hook JSON on stdin)")
-    h.add_argument("kind", choices=("claude-stop", "claude-post-tool"))
+    h = sub.add_parser("hook", help="run as an agent hook (reads the hook JSON on stdin)")
+    h.add_argument("kind", choices=("claude-stop", "claude-post-tool", "cursor-stop", "cursor-after-file-edit"))
     h.set_defaults(func=cmd_hook)
 
     s = sub.add_parser("mcp", help="start the MCP server on stdio")
