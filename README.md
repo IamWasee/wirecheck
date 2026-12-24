@@ -275,7 +275,13 @@ shop/repo.py:
 | | WC404 test-special-casing | code that checks `PYTEST_CURRENT_TEST` or `"pytest" in sys.modules` |
 | **Claims** | WC601 unbacked-claim | the agent's report claims work the change does not show: "Added tests" with no test file, "Created `retry.py`" with no such file, a symbol it never wrote (with the closest real name) |
 | | WC602 contradicted-claim | "All tests pass" when no test ran in the session, or the last run after the final edit failed; "No breaking changes" while a changed signature breaks callers |
-| **Style** | WC501–WC507 | naming, `print` in a logging codebase, bare `except`, import style, missing paired test, docstrings and type hints (the last two off by default) |
+| **Style** | [WC501 naming-drift](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC501.md) | a new name that breaks the naming style the project uses |
+| | [WC502 print-in-logging-codebase](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC502.md) | `print()` in library code where the project logs |
+| | [WC503 bare-except-drift](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC503.md) | a bare `except:` where the project catches named exceptions |
+| | [WC504 import-style-drift](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC504.md) | a relative import where the project uses absolute imports, or the reverse |
+| | [WC505 missing-test](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC505.md) | a new module with no paired test file where the project pairs them |
+| | [WC506 docstring-drift](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC506.md) | a new public function with no docstring where the project documents them (off by default) |
+| | [WC507 type-hint-drift](https://github.com/NAMAN-VERMA-02/wirecheck/blob/main/docs/rules/WC507.md) | a new public function with no type hints where the project annotates them (off by default) |
 
 </details>
 
