@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+**New**
+- `check --select WC101,WC102` runs only these rules, `--ignore WC304` leaves rules out for one run. IDs and names
+  both work, and `--select` also runs a rule that is off by default (#120).
+- `wirecheck install cursor` adds hooks to Cursor (#53). They follow Cursor's documentation; nobody has reported a run
+  inside Cursor itself yet.
+- Settings with a value of the wrong type are refused with the name of the setting (#116). `severity` accepts rule
+  names as well as IDs (#61).
+- `check` with a path that is neither on disk nor in the change exits with code 2 (#58).
+
+**Fewer false alarms**
+- WC102 reads more dependency declarations: `setup.cfg` written on one line (#57), conda packages with a channel (#59),
+  files included with `-r` (#62), Hatch environments (#64) and UTF-16 requirements files, also with `--staged` (#141).
+- WC102 knows more packages whose import name is different (#63) and the standard library modules of newer
+  Pythons (#123).
+- WC401 follows import aliases of `ABC` and `Protocol` (#124).
+- WC502 leaves `print(..., file=...)` alone, unless it prints to standard output (#142).
+- WC503 leaves a bare `except` alone when it ends in `raise` (#140).
+
+**Catches more**
+- WC403 notices a module-level skip that switches off a whole test file (#66).
+- "All tests pass" claims: Mocha's "N failing" is a failed run (#118), and a run of 0 tests proves nothing (#119).
+- `#[test]` lines in Rust source files count as added tests (#117).
+
+**Windows**
+- The hooks, `--report -` and the MCP server read their input as UTF-8. Before, a curly quote in the agent's message
+  switched the hook off without a word (#122).
+- The installers accept a settings file with a byte order mark and keep non-English text readable (#121).
+
+**Other**
+- Indexing needs less memory: 153 MB instead of 275 MB at the peak on a project with 1,017 files (#51).
+- Design for a TypeScript front end, and the module resolver it needs. No rule uses it yet (#52).
+
 ## 0.3.0
 - `wirecheck` with no arguments answers "the agent says done, can I trust it?" from the Claude Code logs on your
   machine: how often a test passed, failed or never ran after the last code edit, and how often the agent looked

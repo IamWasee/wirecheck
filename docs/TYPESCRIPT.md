@@ -142,11 +142,10 @@ before the rule that touches it ships.
    and a near miss test, and each hint carries the real name, file and line
    needed for a one step fix.
 
-## Open questions for the maintainer
+## Decisions
 
-1. Is an optional extra acceptable, or should the grammars be vendored so
-   the single install keeps working everywhere?
-2. Should a missing extra stay fully silent, or should `wirecheck explain`
-   mention that TypeScript files were skipped?
-3. For WC303, should a barrel that reexports some siblings but not others
-   use the same support threshold as Python registration hubs?
+1. The parser is an optional extra. The grammars are not vendored.
+2. When the extra is missing, `wirecheck check` stays silent and
+   `wirecheck explain` says that TypeScript files were skipped.
+3. WC303 uses the same support threshold for barrels as for Python
+   registration hubs. Real projects may show that it needs another one.
