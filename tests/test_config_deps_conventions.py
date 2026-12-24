@@ -67,6 +67,45 @@ def test_dedicated_config_file_wins_and_bad_config_exits(tmp_path):
         load_config(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("setting", "value", "expected"),
+    [
+        ("source_roots", "[1]", "a list of strings"),
+        ("exclude", "5", "a list of strings"),
+        ("entry_points", '["app.py", false]', "a list of strings"),
+        ("tests", '"test_*.py"', "a list of strings"),
+        ("disable", '"WC104"', "a list of strings"),
+        ("enable", "[true]", "a list of strings"),
+        ("known_packages", "[42]", "a list of strings"),
+        ("severity", '"error"', "a table of strings"),
+        ("severity", "{ WC104 = 1 }", "a table of strings"),
+        ("fail_on", "false", "a string"),
+        ("min_confidence", '"0.8"', "a number"),
+        ("min_confidence", "true", "a number"),
+        ("min_support", "1.5", "an integer"),
+        ("min_support", "false", "an integer"),
+        ("decorated_is_wired", '"false"', "a boolean"),
+    ],
+)
+def test_wrong_setting_type_names_the_setting_and_expected_type(tmp_path, setting, value, expected):
+    write(tmp_path, {".wirecheck.toml": f"{setting} = {value}\n"})
+    with pytest.raises(SystemExit, match=f"{setting} must be {expected}"):
+        load_config(tmp_path)
+
+
+def test_check_reports_a_string_disable_as_a_usage_error(tmp_path, capsys):
+    write(tmp_path, {"pyproject.toml": '[tool.wirecheck]\ndisable = "WC104"\n', "example.py": "x = 1\n"})
+    assert cli.main(["check", "--root", str(tmp_path), "--files", "example.py"]) == 2
+    assert "disable must be a list of strings" in capsys.readouterr().err
+
+
+def test_config_accepts_integer_confidence_and_explicit_false(tmp_path):
+    write(tmp_path, {".wirecheck.toml": "min_confidence = 1\ndecorated_is_wired = false\n"})
+    cfg = load_config(tmp_path)
+    assert cfg.min_confidence == 1.0
+    assert cfg.decorated_is_wired is False
+
+
 # deps ---------------------------------------------------------------------------------
 def test_declared_dependencies_from_many_formats(tmp_path):
     write(

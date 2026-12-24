@@ -241,6 +241,12 @@ def _rule_key(value: object) -> str:
 
 
 def _apply(cfg: Config, data: dict) -> None:
+    for key in ("source_roots", "exclude", "entry_points", "tests", "disable", "enable", "known_packages"):
+        if key in data:
+            value = data[key]
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise ValueError(f"{key} must be a list of strings")
+
     if "source_roots" in data:
         cfg.source_roots = [str(p).strip("/") or "." for p in data["source_roots"]]
     if "exclude" in data:
@@ -254,18 +260,27 @@ def _apply(cfg: Config, data: dict) -> None:
     if "enable" in data:
         cfg.enable = {_rule_key(r) for r in data["enable"]}
     if "severity" in data:
+        severity = data["severity"]
+        if not isinstance(severity, dict) or not all(isinstance(level, str) for level in severity.values()):
+            raise ValueError("severity must be a table of strings")
         rule_ids = {name: rule_id for rule_id, name in ALL_RULES.items()}
-        cfg.severity = {
-            rule_ids.get(str(k).lower(), str(k).upper()): Severity(str(v).lower()) for k, v in data["severity"].items()
-        }
+        cfg.severity = {rule_ids.get(k.lower(), k.upper()): Severity(v.lower()) for k, v in severity.items()}
     if "fail_on" in data:
-        cfg.fail_on = Severity(str(data["fail_on"]).lower())
+        if not isinstance(data["fail_on"], str):
+            raise ValueError("fail_on must be a string")
+        cfg.fail_on = Severity(data["fail_on"].lower())
     if "min_confidence" in data:
+        if type(data["min_confidence"]) not in (int, float):
+            raise ValueError("min_confidence must be a number")
         cfg.min_confidence = float(data["min_confidence"])
     if "min_support" in data:
-        cfg.min_support = int(data["min_support"])
+        if type(data["min_support"]) is not int:
+            raise ValueError("min_support must be an integer")
+        cfg.min_support = data["min_support"]
     if "decorated_is_wired" in data:
-        cfg.decorated_is_wired = bool(data["decorated_is_wired"])
+        if not isinstance(data["decorated_is_wired"], bool):
+            raise ValueError("decorated_is_wired must be a boolean")
+        cfg.decorated_is_wired = data["decorated_is_wired"]
     if "known_packages" in data:
         cfg.known_packages = {str(p) for p in data["known_packages"]}
 
