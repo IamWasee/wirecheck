@@ -217,7 +217,7 @@ class Module:
     dynamic_imports: bool = False  # importlib / pkgutil / __import__ usage
     uses_logging: bool = False
     print_calls: list[int] = field(default_factory=list)
-    bare_excepts: list[int] = field(default_factory=list)
+    bare_excepts: list[int] = field(default_factory=list)  # not those that end in a plain `raise`
     suppressions: dict[int, set[str]] = field(default_factory=dict)  # line -> rule ids ("*" = all)
     lines: int = 0
     classes: dict[str, ClassInfo] = field(default_factory=dict)

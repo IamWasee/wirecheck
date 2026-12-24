@@ -492,7 +492,9 @@ class _Collector(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.type is None:
+        last = node.body[-1]
+        reraises = isinstance(last, ast.Raise) and last.exc is None
+        if node.type is None and not reraises:
             self.mod.bare_excepts.append(node.lineno)
         if node.name:
             self._bind(node.name)
