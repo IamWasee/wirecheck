@@ -268,3 +268,47 @@ def test_staged_cli_ignores_unstaged_relaxations(project, capsys):
     (project / ".wirecheck.toml").write_text('disable = ["WC100"]\n')
     assert cli.main(["check", "--staged", "--root", str(project)]) == 1
     assert "WC100" in capsys.readouterr().out
+
+
+def test_check_path_validation(project, capsys, tmp_path_factory):
+    (project / "old_dir").mkdir()
+    (project / "old_dir" / "gone.py").write_text("VALUE = 1\n")
+    subprocess.run(["git", "-C", str(project), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(project), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"],
+        check=True,
+    )
+    (project / "old_dir" / "gone.py").unlink()
+    (project / "old_dir").rmdir()
+
+    assert cli.main(["check", "--root", str(project), "srcc/"]) == 2
+    assert "srcc" in capsys.readouterr().err
+
+    outside_dir = tmp_path_factory.mktemp("outside")
+    outside = outside_dir / "other.py"
+    outside.write_text("X = 1\n")
+    assert cli.main(["check", "--root", str(project), str(outside)]) == 2
+    assert "other.py" in capsys.readouterr().err
+
+    repo_dir = outside_dir / "repo"
+    repo_dir.mkdir()
+    (repo_dir / "p.py").write_text("def broken(:\n")
+    assert cli.main(["check", "--root", str(repo_dir), "../other.py"]) == 2
+    assert "other.py" in capsys.readouterr().err
+    assert cli.main(["check", "--root", str(repo_dir), "missing.py"]) == 2
+    assert "missing.py" in capsys.readouterr().err
+    for valid in ("p.py", "./p.py", ".", str(repo_dir / "p.py")):
+        assert cli.main(["check", "--root", str(repo_dir), valid]) == 1
+        assert "WC100" in capsys.readouterr().out
+
+    assert cli.main(["check", "--root", str(project), "app/a.py"]) == 0
+    captured = capsys.readouterr()
+    assert "no findings" in captured.out and captured.err == ""
+
+    assert cli.main(["check", "--root", str(project), "old_dir/gone.py"]) == 0
+    captured = capsys.readouterr()
+    assert "no findings" in captured.out and captured.err == ""
+
+    assert cli.main(["check", "--root", str(project), "old_dir/"]) == 0
+    captured = capsys.readouterr()
+    assert "no findings" in captured.out and captured.err == ""
