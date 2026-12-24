@@ -7,6 +7,7 @@ the standard library, what the project declares, and what is installed.
 
 from __future__ import annotations
 
+import configparser
 import contextlib
 import importlib.metadata
 import importlib.util
@@ -188,12 +189,15 @@ def _parse_manifests(files: dict[str, str]) -> set[str]:
         if path.endswith((".txt", ".in", ".lock")):
             names |= _names_from_requirements(text.splitlines())
     if "setup.cfg" in files:
-        text = files["setup.cfg"]
-        block = re.findall(r"(?:install_requires|tests_require)\s*=\s*\n((?:[ \t]+.+\n?)+)", text)
-        for b in block:
-            names |= _names_from_requirements(b.splitlines())
-        for b in re.findall(r"\[options\.extras_require\]\n((?:.+\n?)+?)(?:\n\[|\Z)", text):
-            names |= _names_from_requirements([ln.split("=", 1)[-1] for ln in b.splitlines()])
+        config = configparser.ConfigParser(interpolation=None)
+        with contextlib.suppress(configparser.Error):
+            config.read_string(files["setup.cfg"])
+            for key in ("install_requires", "tests_require"):
+                requirements = config.get("options", key, fallback="")
+                names |= _names_from_requirements(requirements.splitlines())
+            if "options.extras_require" in config:
+                for requirements in config["options.extras_require"].values():
+                    names |= _names_from_requirements(requirements.splitlines())
     if "setup.py" in files:
         text = files["setup.py"]
         for m in re.finditer(r"(?:install_requires|extras_require|tests_require)\s*=", text):
