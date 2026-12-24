@@ -360,6 +360,11 @@ def install_gemini(root: Path, command: str | None = None) -> InstallResult:
         ("AfterAgent", None, "hook gemini-after-agent", 180_000),
         ("AfterTool", "write_file|replace", "hook gemini-after-tool", 60_000),
     ]
+    command = command or wirecheck_command()
+    # Gemini CLI runs hooks through PowerShell on Windows, where a quoted path
+    # at the start of a line is only a string. The call operator runs it.
+    if sys.platform == "win32" and command[:1] in ("'", '"'):
+        command = f"& {command}"
     return _install_hooks(root, ".gemini", wanted, command)
 
 
