@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import sys
 from collections.abc import Iterator
 
 from ..model import Finding, Module, Severity
@@ -62,6 +63,7 @@ def _missing_module_hint(ctx: CheckContext, module: str, name: str | None) -> st
 
 def syntax_errors(ctx: CheckContext) -> Iterator[Finding]:
     """WC100: changed files that Python cannot parse (nothing else can be checked in them)."""
+    python = f"Python {sys.version_info.major}.{sys.version_info.minor}"
     for path in ctx.changes.changed_files:
         m = ctx.index.module_at(path)
         if m is None or not m.parse_error or ctx.is_test_data(path):
@@ -74,7 +76,7 @@ def syntax_errors(ctx: CheckContext) -> Iterator[Finding]:
                 Severity.INFO,
                 m,
                 line,
-                f"file still does not parse ({m.parse_error}, line {line}); it did not parse before the change either",
+                f"{python} cannot parse this file ({m.parse_error}, line {line}); it also failed before the change",
                 "wirecheck cannot check this file until it parses.",
             )
             continue
@@ -83,8 +85,8 @@ def syntax_errors(ctx: CheckContext) -> Iterator[Finding]:
             Severity.ERROR,
             m,
             line,
-            f"file does not parse: {m.parse_error} (line {line})",
-            "Fix the syntax error; no other rule can check this file until it parses.",
+            f"{python} cannot parse this file: {m.parse_error} (line {line})",
+            "If the project requires a newer Python, run wirecheck with that version. Otherwise, fix the syntax error.",
         )
 
 
