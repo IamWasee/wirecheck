@@ -465,3 +465,35 @@ def test_install_cursor_windows_quoted_path_gets_call_operator(tmp_path, monkeyp
     hooks.install_cursor(tmp_path, command=quoted)
     data = json.loads((tmp_path / ".cursor" / "hooks.json").read_text())
     assert data["hooks"]["stop"][0]["command"] == f"& {quoted} hook cursor-stop"
+
+
+def test_stop_reads_utf8_with_cp1252_stdin(repo):
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    (repo / "pkg/mod.py").write_text("import wirecheck_missing_package_xyz\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"), "PYTHONIOENCODING": "cp1252"}
+    message = {"last_assistant_message": "Finished “testing”"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "wirecheck", "hook", "claude-stop"],
+        input=json.dumps(message, ensure_ascii=False).encode("utf-8"),
+        capture_output=True,
+        env=env,
+        cwd=repo,
+        check=True,
+    )
+    result = json.loads(proc.stdout)
+    assert result["decision"] == "block"
+    assert "wirecheck_missing_package_xyz" in result["reason"]

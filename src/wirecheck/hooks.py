@@ -288,10 +288,9 @@ HOOKS = {
 
 def run_hook(kind: str, stdin: IO[str] | None = None, stdout: IO[str] | None = None) -> int:
     """Entry point for `wirecheck hook KIND`. Always exits 0; prints JSON or nothing."""
-    stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     try:
-        raw = stdin.read()
+        raw = stdin.read() if stdin is not None else sys.stdin.buffer.read().decode("utf-8")
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             return 0
