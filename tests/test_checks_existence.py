@@ -150,6 +150,24 @@ def test_wc104_silent_for_builtins_locals_and_star_import(repo):
     assert not findings_for(repo.check(), "WC104")
 
 
+def test_wc104_silent_for_windows_only_builtin(repo):
+    repo.write(
+        {
+            "app/files.py": """
+                import os
+
+
+                def remove(path):
+                    try:
+                        os.remove(path)
+                    except WindowsError:
+                        pass
+            """,
+        }
+    )
+    assert not findings_for(repo.check(), "WC104")
+
+
 # WC105 ------------------------------------------------------------------------------
 def test_wc105_hallucinated_method_on_typed_attribute(repo):
     repo.write(
