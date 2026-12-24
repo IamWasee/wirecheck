@@ -165,3 +165,19 @@ def test_inline_suppression(repo):
         }
     )
     assert not findings_for(repo.check(), "WC502")
+
+
+@pytest.mark.parametrize(
+    ("call", "reported"),
+    [
+        ('print("debug", value)', True),
+        ('print("debug", value, file=None)', True),
+        ('print("debug", value, file=sys.stdout)', True),
+        ('print("debug", value, file=sys.stderr)', False),
+        ('print("debug", value, file=handle)', False),
+    ],
+)
+def test_print_to_a_file_is_not_reported_as_wc502(repo, call, reported):
+    source = "import sys\nhandle = None\n" + NEW_MODULE.replace('print("debug", value)', call)
+    repo.write({"app/newmod.py": source, "app/mod0.py": "import app.newmod\n" + _module(0)})
+    assert bool(findings_for(repo.check(), "WC502")) is reported

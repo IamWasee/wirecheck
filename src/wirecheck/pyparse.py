@@ -63,6 +63,23 @@ def _dotted(node: ast.AST) -> str:
     return ""
 
 
+def _is_log_print(node: ast.Call) -> bool:
+    """Whether a print() call targets stdout (file=None or file=sys.stdout)."""
+    for keyword in node.keywords:
+        if keyword.arg != "file":
+            continue
+        value = keyword.value
+        if isinstance(value, ast.Constant) and value.value is None:
+            return True
+        return (
+            isinstance(value, ast.Attribute)
+            and isinstance(value.value, ast.Name)
+            and value.value.id == "sys"
+            and value.attr == "stdout"
+        )
+    return True
+
+
 _SKIP_FIELDS = {"ctx", "type_comment", "annotation", "returns", "lineno", "col_offset", "end_lineno", "end_col_offset"}
 
 
@@ -578,7 +595,7 @@ class _Collector(ast.NodeVisitor):
         elif isinstance(func, (ast.Name, ast.Attribute)) and (callee := pyfacts.dotted(func)):
             self.mod.name_calls.append(NameCall(callee, site))
         fname = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
-        if fname == "print" and isinstance(func, ast.Name):
+        if fname == "print" and isinstance(func, ast.Name) and _is_log_print(node):
             self.mod.print_calls.append(node.lineno)
         if fname in _DYNAMIC_IMPORT_CALLS:
             self.mod.dynamic_imports = True
