@@ -34,6 +34,10 @@ wirecheck = "wirecheck.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/wirecheck"]
 
+[tool.hatch.build.targets.sdist]
+# Only these, so that a build in a working folder never packs private or untracked files.
+only-include = ["src", "tests", "bench", "docs", "CHANGELOG.md", "CONTRIBUTING.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
