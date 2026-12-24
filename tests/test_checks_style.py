@@ -141,6 +141,39 @@ def test_style_rules_silent_when_code_matches(repo):
         assert not findings_for(result, rule), rule
 
 
+LIBRARY_CLASS = """
+import logging
+
+
+class Clock(logging.Formatter):
+    def formatTime(self, record, datefmt=None):
+        return ""
+
+
+class UtcClock(Clock):
+    def formatException(self, info):
+        return ""
+
+
+class Plain:
+    def readTime(self):
+        return ""
+
+
+class Loud(Plain):
+    def readTime(self):
+        return "!"
+
+    def shoutTime(self):
+        return "!"
+"""
+
+
+def test_method_names_that_a_base_class_prescribes_are_not_reported(repo):
+    repo.write({"app/clock.py": LIBRARY_CLASS, "app/mod0.py": "import app.clock\n" + _module(0)})
+    assert [f.symbol for f in findings_for(repo.check(), "WC501")] == ["Plain.readTime", "Loud.shoutTime"]
+
+
 def test_import_style_drift(repo):
     repo.write({"app/mod1.py": "from . import mod0\n" + _module(1)})
     (f,) = findings_for(repo.check(), "WC504")
