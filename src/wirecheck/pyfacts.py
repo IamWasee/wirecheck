@@ -231,7 +231,13 @@ def stub_kind(node: FunctionNode) -> str:
         return "ellipsis"
     if isinstance(stmt, ast.Raise) and stmt.exc is not None:
         exc = stmt.exc.func if isinstance(stmt.exc, ast.Call) else stmt.exc
-        if dotted(exc) in ("NotImplementedError", "builtins.NotImplementedError"):
+        # `raise NotImplemented` is the same placeholder with a mistake in it (it raises a TypeError)
+        if dotted(exc) in (
+            "NotImplementedError",
+            "builtins.NotImplementedError",
+            "NotImplemented",
+            "builtins.NotImplemented",
+        ):
             return "not-implemented"
     return ""
 

@@ -42,6 +42,8 @@ def _pay(extra: str) -> dict:
     "body, severity",
     [
         ("raise NotImplementedError", "error"),
+        ("raise NotImplemented", "error"),
+        ("raise NotImplemented('soon')", "error"),
         ("# TODO: call the gateway\n    pass", "error"),
         ("pass", "warning"),
         ("...", "warning"),
@@ -52,6 +54,25 @@ def test_wc401_placeholder_bodies(repo, body, severity):
     repo.write(_pay(f"def refund(order):\n    {body}\n"))
     (f,) = findings_for(repo.check(), "WC401")
     assert "refund" in f.message and f.severity.value == severity
+
+
+def test_wc401_silent_for_return_not_implemented(repo):
+    repo.write(
+        _pay(
+            """
+            class Money:
+                def __init__(self, cents):
+                    self.cents = cents
+
+                def __eq__(self, other):
+                    return NotImplemented
+
+                def add(self, other):
+                    return NotImplemented
+            """
+        )
+    )
+    assert not findings_for(repo.check(), "WC401")
 
 
 def test_wc401_silent_for_abstract_protocol_base_and_noop(repo):
