@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 
-from .gitdiff import StagedTree
+from .gitdiff import StagedTree, decode_text
 
 # Top-level standard library modules that newer Python versions added. `sys.stdlib_module_names` only knows
 # those of the Python that runs wirecheck, and the project may target a newer one.
@@ -224,7 +224,7 @@ def _manifest_files(root: Path, boundary: Path | None = None) -> dict[str, str]:
         for path in root.glob(pattern):
             with contextlib.suppress(OSError):
                 rel = path.relative_to(root).as_posix()
-                text = path.read_text(encoding="utf-8-sig", errors="replace")
+                text = decode_text(path.read_bytes())
                 texts[rel] = text
                 if rel.endswith((".txt", ".in", ".lock")):
                     resolved = path.resolve()
@@ -243,7 +243,7 @@ def _manifest_files(root: Path, boundary: Path | None = None) -> dict[str, str]:
                 continue
             seen.add(candidate)
             with contextlib.suppress(OSError):
-                inc_text = candidate.read_text(encoding="utf-8-sig", errors="replace")
+                inc_text = decode_text(candidate.read_bytes())
                 texts.setdefault(inc_rel, inc_text)
                 pending.append((candidate, inc_text))
     return texts
