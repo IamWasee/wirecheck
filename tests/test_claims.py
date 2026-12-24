@@ -90,6 +90,14 @@ def test_dotfiles_and_bullet_paths():
     assert ("file", "add", ".pre-commit-config.yaml") in got
 
 
+def test_backticked_non_ascii_paths_are_taken_whole():
+    # issue #137: Hindi vowel signs are not \w, so _PATH matched only the tail of the name.
+    assert kinds("Updated `app/नाम.py`") == [("file", "change", "app/नाम.py")]
+    assert kinds("Updated `app/café.py`") == [("file", "change", "app/café.py")]
+    assert bad("Updated `app/नाम.py`", ev(C.FileDiff("app/नाम.py", added=["x = 1"]))) == []
+    assert kinds("Added `tool run app/नाम.py`") == []
+
+
 def test_template_type_of_change_box_is_not_a_compat_claim():
     assert kinds("- [x] Bug fix (non-breaking change which fixes an issue)") == []
 
