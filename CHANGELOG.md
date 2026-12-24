@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-25)
 
 **New**
 - `check --select WC101,WC102` runs only these rules, `--ignore WC304` leaves rules out for one run. IDs and names

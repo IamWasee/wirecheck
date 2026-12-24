@@ -178,7 +178,7 @@ Add this to `.pre-commit-config.yaml` in your repository:
 ```yaml
 repos:
   - repo: https://github.com/NAMAN-VERMA-02/wirecheck
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: wirecheck
 ```
