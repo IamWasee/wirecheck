@@ -22,6 +22,7 @@ import difflib
 import json
 import re
 import shlex
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -571,7 +572,7 @@ def extract_claims(message: str, *, negation: bool = True, templates: bool = Tru
             if span and " " in span[2]:
                 continue  # a file named inside a command (`tool compare urls.txt`) is an argument
             pos = pm.start()
-            if span and _PATH_END.search(span[2]):
+            if span and pos > 0 and unicodedata.category(obj[pos - 1]).startswith("M") and _PATH_END.search(span[2]):
                 # issue #137: \w stops at vowel signs in scripts like Devanagari, so inside
                 # backticks take the whole text as the path.
                 p, pos = span[2], span[0]
