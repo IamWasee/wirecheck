@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from wirecheck import report
+from wirecheck.claims import MESSAGE_PATH
 from wirecheck.model import Finding, Severity
 
 
@@ -173,6 +174,18 @@ def test_github_annotations_escape(tmp_path):
     assert first.endswith("::100%25 wrong%0Asecond line%0AFix: call f(a, b)")
     assert out.splitlines()[1].startswith("::notice file=x.py,line=1,")
     assert report.gh_escape_property("a\r\nb") == "a%0D%0Ab"
+
+
+def test_finding_about_the_message_has_no_file_in_github_annotations(tmp_path):
+    claim = Finding("WC601", Severity.WARNING, MESSAGE_PATH, 2, 'report says "Added tests"', hint="Do the work")
+    code = Finding("WC305", Severity.INFO, "x.py", 1, "m")
+    res = make(tmp_path, [claim, code])
+    first, second, _ = report.render(res, "github").splitlines()
+    assert first == '::warning title=WC601 unbacked-claim::report says "Added tests"%0AFix: Do the work'
+    assert second.startswith("::notice file=x.py,line=1,title=")
+    # GitHub code scanning and GitLab refuse a result without a place.
+    assert all(r["locations"] for r in report.to_sarif_obj(res)["runs"][0]["results"])
+    assert all(e["location"]["path"] for e in json.loads(report.render(res, "gitlab")))
 
 
 def test_markdown_comment(tmp_path):

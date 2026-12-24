@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 from . import __version__
+from .claims import MESSAGE_PATH
 from .model import Finding, Severity
 
 FORMATS = ("text", "json", "sarif", "github", "markdown", "gitlab")
@@ -228,6 +229,7 @@ def to_sarif_obj(result: Any) -> dict:
             "ruleIndex": index_of[f.rule],
             "level": _SARIF_LEVEL[_severity(f).value],
             "message": {"text": text},
+            # GitHub rejects the whole upload when one result has no location, so MESSAGE_PATH stays here.
             "locations": [
                 {
                     "physicalLocation": {
@@ -304,13 +306,11 @@ def render_github(result: Any) -> str:
     root = getattr(result, "root", None)
     lines = []
     for f in _findings(result):
-        props = ",".join(
-            [
-                f"file={gh_escape_property(_relpath(f.path, root))}",
-                f"line={max(1, int(f.line or 1))}",
-                f"title={gh_escape_property(_rule_label(f.rule))}",
-            ]
-        )
+        title = f"title={gh_escape_property(_rule_label(f.rule))}"
+        if f.path == MESSAGE_PATH:  # no file in the repository; without one, GitHub shows it on the run
+            props = title
+        else:
+            props = f"file={gh_escape_property(_relpath(f.path, root))},line={max(1, int(f.line or 1))},{title}"
         msg = f.message + (f"\nFix: {f.hint}" if f.hint else "")
         lines.append(f"::{_GH_LEVEL[_severity(f).value]} {props}::{gh_escape_data(msg)}")
     lines.append(summary_line(result))
