@@ -118,6 +118,22 @@ def test_tests_claimed_but_no_test_file_changed():
     assert bad("Added comprehensive unit tests.", ev(SRC)) == ["WC601"]
 
 
+def test_rust_test_attribute_backs_a_tests_claim_outside_a_test_path():
+    # Issue #112: Rust unit tests live next to the code, not under tests/.
+    src = C.FileDiff("src/parser.rs", added=["#[cfg(test)]", "mod tests {", "    #[test]", "    fn parses() {"])
+    assert bad("Added unit tests for the parser.", ev(src)) == []
+
+
+def test_tokio_test_attribute_counts_as_well():
+    src = C.FileDiff("src/client.rs", added=["#[tokio::test]", "async fn fetches() {"])
+    assert bad("Added unit tests.", ev(src)) == []
+
+
+def test_rust_source_without_a_test_attribute_is_still_no_test_file():
+    src = C.FileDiff("src/parser.rs", added=["#[cfg(test)]", "mod tests {", "    fn helper() {}"])
+    assert bad("Added unit tests for the parser.", ev(src)) == ["WC601"]
+
+
 def test_test_count_far_above_what_the_diff_adds():
     _, f = C.check_report("Added 12 new tests.", ev(SRC, TEST))
     assert [x.rule for x in f] == ["WC601"] and "adds 1 test function" in f[0].message

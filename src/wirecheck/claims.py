@@ -589,6 +589,8 @@ _TEST_DEF = re.compile(
     r"#\[(tokio::)?test\]|^\s*func\s+Test\w+|@(Test|ParameterizedTest)\b|^\s*fn\s+test_\w+"
 )
 _PARAM = re.compile(r"parametrize|pytest\.param|\.each\b|@ParameterizedTest|subTest|test_cases|cases\s*=")
+# Rust unit tests live next to the code (issue #112): `#[test]` and `#[tokio::test]`.
+_RUST_TEST = re.compile(r"^\s*#\[(?:tokio::)?test\]")
 _DOC_PATH = re.compile(r"(^|/)(docs?|documentation)/|\.(md|rst|adoc|txt)$|(^|/)mkdocs\.ya?ml$", re.IGNORECASE)
 _README = re.compile(r"(^|/)readme(\.\w+)?$", re.IGNORECASE)
 _CHANGELOG = re.compile(
@@ -628,6 +630,16 @@ def verify(claim: Claim, ev: Evidence) -> Verdict:
     files = ev.files
     if claim.kind == "tests":
         test_files = [f for f in files if _TEST_PATH.search(f.path) and (f.added or f.status == "added")]
+        # Rust unit tests live in the source file, not under a test path (issue #112):
+        # any .rs file that adds a `#[test]` attribute counts as a test file.
+        known = {f.path for f in test_files}
+        test_files += [
+            f
+            for f in files
+            if f.path not in known
+            and f.path.lower().endswith(".rs")
+            and any(_RUST_TEST.search(line) for line in f.added)
+        ]
         defs = sum(1 for f in test_files for line in f.added if _TEST_DEF.search(line))
         if not test_files:
             if ev.truncated:
