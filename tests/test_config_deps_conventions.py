@@ -1,10 +1,12 @@
 """Configuration, dependency oracle and convention miner."""
 
 import json
+import sys
 from textwrap import dedent
 
 import pytest
 
+from helpers_repo import Repo, findings_for
 from wirecheck import cli
 from wirecheck.config import ALL_RULES, DEFAULT_OFF, DEFAULT_SEVERITY, RULE_DOCS, Config, load_config
 from wirecheck.conventions import CAMEL, PASCAL, SNAKE, UPPER, find_hubs, mine, naming_style
@@ -375,6 +377,34 @@ def test_dependency_classification(tmp_path):
     assert oracle.classify("sklearn") == "declared"
     assert oracle.classify("surely_not_a_real_pkg_123") == "unknown"
     assert normalise("Foo_Bar.baz") == "foo-bar-baz"
+
+
+def test_stdlib_modules_of_a_newer_python_are_stdlib(tmp_path, monkeypatch):
+    # As on Python 3.13, whichever version runs the tests.
+    newer = {"annotationlib", "compression", "profiling"}
+    monkeypatch.setattr(sys, "stdlib_module_names", sys.stdlib_module_names - newer)
+    oracle = DependencyOracle(tmp_path, set())
+    assert {oracle.classify(name) for name in newer} == {"stdlib"}
+    assert oracle.classify("annotationlibs") == "unknown"
+
+
+def test_wc102_newer_stdlib_import_is_silent_and_a_made_up_one_is_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "stdlib_module_names", sys.stdlib_module_names - {"annotationlib", "compression"})
+    repo = Repo(tmp_path).write({"app/__init__.py": "", "app/a.py": "import sys\n"}).commit()
+    repo.write(
+        {
+            "app/a.py": """
+                import sys
+
+                if sys.version_info >= (3, 14):
+                    import annotationlib
+                    from compression import zstd
+                    import annotationtools_not_real
+            """
+        }
+    )
+    (f,) = findings_for(repo.check(), "WC102")
+    assert f.severity.value == "error" and f.symbol == "annotationtools_not_real"
 
 
 def test_conda_channel_prefix_is_declared(tmp_path):

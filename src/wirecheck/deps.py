@@ -22,6 +22,14 @@ from pathlib import Path, PurePosixPath
 
 from .gitdiff import StagedTree
 
+# Top-level standard library modules that newer Python versions added. `sys.stdlib_module_names` only knows
+# those of the Python that runs wirecheck, and the project may target a newer one.
+_NEWER_STDLIB = {
+    "annotationlib",  # 3.14
+    "compression",  # 3.14
+    "profiling",  # 3.15
+}
+
 # import name -> distribution names that provide it (only where they differ).
 IMPORT_ALIASES: dict[str, set[str]] = {
     "yaml": {"pyyaml"},
@@ -433,7 +441,12 @@ class DependencyOracle:
             return {}
 
     def is_stdlib(self, top: str) -> bool:
-        return top in sys.stdlib_module_names or top in sys.builtin_module_names or top == "__future__"
+        return (
+            top in sys.stdlib_module_names
+            or top in sys.builtin_module_names
+            or top in _NEWER_STDLIB
+            or top == "__future__"
+        )
 
     def is_installed(self, top: str) -> bool:
         try:
