@@ -305,7 +305,7 @@ def cmd_statusline(args: argparse.Namespace | None = None) -> int:
 
 
 def cmd_install(args: argparse.Namespace) -> int:
-    from .hooks import install_claude, install_gemini, install_git, install_statusline
+    from .hooks import install_claude, install_cursor, install_gemini, install_git, install_statusline
 
     root = _root(args.root)
     try:
@@ -313,6 +313,8 @@ def cmd_install(args: argparse.Namespace) -> int:
             res = install_claude(root)
         elif args.target == "gemini":
             res = install_gemini(root)
+        elif args.target == "cursor":
+            res = install_cursor(root)
         elif args.target == "statusline":
             res = install_statusline()
         else:
@@ -407,14 +409,24 @@ def build_parser() -> argparse.ArgumentParser:
     b = sub.add_parser("statusline", help="run as Claude Code's status line (reads its JSON on stdin)")
     b.set_defaults(func=cmd_statusline)
 
-    i = sub.add_parser("install", help="install the Claude Code or Gemini CLI hooks, the status line or the git hook")
-    i.add_argument("target", choices=("claude", "gemini", "statusline", "git"))
+    i = sub.add_parser("install", help="install the Claude Code, Gemini CLI, Cursor or git hooks, or the status line")
+    i.add_argument("target", choices=("claude", "gemini", "cursor", "statusline", "git"))
     i.add_argument("--force", action="store_true", help="git: replace an existing pre-commit hook")
     add_root(i)
     i.set_defaults(func=cmd_install)
 
-    h = sub.add_parser("hook", help="run as a Claude Code or Gemini CLI hook (reads the hook JSON on stdin)")
-    h.add_argument("kind", choices=("claude-stop", "claude-post-tool", "gemini-after-agent", "gemini-after-tool"))
+    h = sub.add_parser("hook", help="run as an agent hook (reads the hook JSON on stdin)")
+    h.add_argument(
+        "kind",
+        choices=(
+            "claude-stop",
+            "claude-post-tool",
+            "gemini-after-agent",
+            "gemini-after-tool",
+            "cursor-stop",
+            "cursor-after-file-edit",
+        ),
+    )
     h.set_defaults(func=cmd_hook)
 
     s = sub.add_parser("mcp", help="start the MCP server on stdio")

@@ -507,6 +507,12 @@ def _post_tool_payload(result: Any, decision: str, event_name: str | None) -> di
     return {"hookSpecificOutput": specific}
 
 
+def cursor_stop_payload(result: Any, fail_on: Severity | str = Severity.ERROR) -> dict | None:
+    """None lets Cursor stop; otherwise the stop JSON that submits a followup message."""
+    payload = _stop_payload(result, fail_on, "block")
+    return {"followup_message": payload["reason"]} if payload else None
+
+
 def claude_post_tool_payload(result: Any) -> dict | None:
     """Feedback right after a Claude Code Edit/Write/MultiEdit."""
     return _post_tool_payload(result, "block", "PostToolUse")
@@ -515,3 +521,23 @@ def claude_post_tool_payload(result: Any) -> dict | None:
 def gemini_after_tool_payload(result: Any) -> dict | None:
     """Feedback right after a Gemini CLI write_file/replace."""
     return _post_tool_payload(result, "deny", None)
+
+
+def cursor_after_file_edit_payload(result: Any) -> dict | None:
+    """Context after an edit. Cursor may only log this, so stop remains the gate."""
+    findings = _findings(result)
+    if not findings:
+        return None
+    errors = [f for f in findings if _severity(f) is Severity.ERROR]
+    if errors:
+        n = len(errors)
+        intro = (
+            f"wirecheck: the edit you just made has {n} error{'s' if n != 1 else ''} against this repository "
+            f"code. Ground truth for each:"
+        )
+        outro = ["Fix these in your next edit before continuing."]
+    else:
+        intro = "wirecheck notes on the edit you just made. These may fail the final check:"
+        outro = ["Address these now if they apply."]
+    context = _agent_reason(findings, getattr(result, "root", None), intro, outro)
+    return {"additional_context": context}

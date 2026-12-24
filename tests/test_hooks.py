@@ -387,3 +387,64 @@ def test_install_gemini_rejects_invalid_json(tmp_path):
     with pytest.raises(ValueError):
         hooks.install_gemini(tmp_path, command="wirecheck")
     assert settings.read_text() == "{not json"
+
+
+# Cursor ---------------------------------------------------------------------------------
+def test_cursor_stop_sends_a_followup_only_for_errors(fake_engine, repo):
+    payload = {"workspace_roots": [str(repo)], "status": "completed", "loop_count": 0}
+    assert run("cursor-stop", payload) is None
+    assert fake_engine.calls[0]["root"] == repo
+    fake_engine.state["findings"] = [ERR]
+    out = run("cursor-stop", payload)
+    assert set(out) == {"followup_message"} and "WC105" in out["followup_message"]
+
+
+@pytest.mark.parametrize("status", ["aborted", "error"])
+def test_cursor_stop_is_silent_when_the_user_or_an_error_ended_the_run(fake_engine, repo, status):
+    fake_engine.state["findings"] = [ERR]
+    assert run("cursor-stop", {"workspace_roots": [str(repo)], "status": status}) is None
+    assert fake_engine.calls == []
+
+
+def test_cursor_after_file_edit_checks_only_the_edited_python_file(fake_engine, repo):
+    fake_engine.state["findings"] = [ERR]
+    payload = {"workspace_roots": [str(repo)], "file_path": str(repo / "pkg" / "mod.py"), "edits": []}
+    out = run("cursor-after-file-edit", payload)
+    assert "WC105" in out["additional_context"]
+    assert fake_engine.calls[0]["paths"] == ["pkg/mod.py"]
+    assert fake_engine.calls[0]["rules"] == set(fake_engine.module.FAST_RULES)
+    assert run("cursor-after-file-edit", {**payload, "file_path": str(repo / "README.md")}) is None
+    assert len(fake_engine.calls) == 1
+
+
+def test_install_cursor_merges_keeps_and_backs_up(tmp_path):
+    path = tmp_path / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    before = {"version": 1, "hooks": {"stop": [{"command": "./mine.sh"}]}}
+    path.write_text(json.dumps(before))
+    res = hooks.install_cursor(tmp_path, command="wirecheck")
+    data = json.loads(path.read_text())
+    assert data["hooks"] == {
+        "stop": [{"command": "./mine.sh"}, {"command": "wirecheck hook cursor-stop", "timeout": 180, "loop_limit": 1}],
+        "afterFileEdit": [{"command": "wirecheck hook cursor-after-file-edit", "timeout": 60}],
+    }
+    assert res.changed and json.loads(res.backup.read_text()) == before
+    assert not hooks.install_cursor(tmp_path, command="/other/python -m wirecheck").changed
+    assert json.loads(path.read_text()) == data
+
+
+def test_install_cursor_rejects_another_version(tmp_path):
+    path = tmp_path / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    path.write_text('{"version": 2}')
+    with pytest.raises(ValueError, match="version"):
+        hooks.install_cursor(tmp_path, command="wirecheck")
+    assert path.read_text() == '{"version": 2}'
+
+
+def test_install_cursor_windows_quoted_path_gets_call_operator(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks.sys, "platform", "win32")
+    quoted = r"'C:\proj\.venv\Scripts\python.exe' -m wirecheck"
+    hooks.install_cursor(tmp_path, command=quoted)
+    data = json.loads((tmp_path / ".cursor" / "hooks.json").read_text())
+    assert data["hooks"]["stop"][0]["command"] == f"& {quoted} hook cursor-stop"
