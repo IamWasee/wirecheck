@@ -258,6 +258,23 @@ def test_install_claude_merges_keeps_and_backs_up(tmp_path):
     assert data2 == data
 
 
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-8"])
+def test_install_claude_keeps_unicode_readable_and_backs_up_original(tmp_path, encoding):
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    original = '{"greeting": "नमस्ते"}\r\n'.encode(encoding)
+    settings.write_bytes(original)
+
+    result = hooks.install_claude(tmp_path, command="wirecheck")
+
+    assert result.changed
+    assert result.backup.read_bytes() == original
+    text = settings.read_text(encoding="utf-8")
+    assert "नमस्ते" in text
+    assert json.loads(text)["greeting"] == "नमस्ते"
+    assert not hooks.install_claude(tmp_path, command="wirecheck").changed
+
+
 def test_install_claude_rejects_invalid_json(tmp_path):
     settings = tmp_path / ".claude" / "settings.json"
     settings.parent.mkdir()
