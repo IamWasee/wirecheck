@@ -7,6 +7,7 @@ the standard library, what the project declares, and what is installed.
 
 from __future__ import annotations
 
+import ast
 import configparser
 import contextlib
 import importlib.metadata
@@ -249,6 +250,44 @@ def _manifest_files(root: Path, boundary: Path | None = None) -> dict[str, str]:
     return texts
 
 
+_SETUP_PY_KEYS = ("install_requires", "setup_requires", "tests_require", "extras_require")
+
+
+def _setup_py_requirements(text: str) -> list[str]:
+    """Requirement strings passed to `setup()`, following names assigned in the same file."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []  # Python 2, for example; the strings written in the call are still read
+    assigned: dict[str, list[ast.expr]] = {}
+    pending: list[ast.expr | None] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assigned.setdefault(target.id, []).append(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
+            assigned.setdefault(node.target.id, []).append(node.value)
+        elif isinstance(node, ast.Call):
+            pending += [k.value for k in node.keywords if k.arg in _SETUP_PY_KEYS]
+    found: list[str] = []
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found += node.value.splitlines()
+        elif isinstance(node, (ast.List, ast.Tuple)):
+            pending += node.elts
+        elif isinstance(node, ast.Dict):
+            pending += node.values
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            pending += [node.left, node.right]
+        elif isinstance(node, ast.Starred):
+            pending.append(node.value)
+        elif isinstance(node, ast.Name):
+            pending += assigned.pop(node.id, [])  # once, so a name may refer to itself
+    return found
+
+
 def declared_distributions(root: Path) -> set[str]:
     return _parse_manifests(_manifest_files(root))
 
@@ -305,7 +344,8 @@ def _parse_manifests(files: dict[str, str]) -> set[str]:
                     names |= _names_from_requirements(requirements.splitlines())
     if "setup.py" in files:
         text = files["setup.py"]
-        for m in re.finditer(r"(?:install_requires|extras_require|tests_require)\s*=", text):
+        names |= _names_from_requirements(_setup_py_requirements(text))
+        for m in re.finditer(rf"(?:{'|'.join(_SETUP_PY_KEYS)})\s*=", text):
             chunk = text[m.end() : m.end() + 3000]
             names |= _names_from_requirements(re.findall(r"['\"]([^'\"]+)['\"]", chunk))
     if "Pipfile" in files:

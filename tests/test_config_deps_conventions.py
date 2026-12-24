@@ -334,6 +334,51 @@ def test_setup_cfg_inline_and_multiline_requirements(tmp_path):
     assert declared_distributions(tmp_path) == {"polars", "pytest", "sphinx", "ruff", "helper"}
 
 
+def test_setup_py_requirements_behind_names(tmp_path):
+    write(
+        tmp_path,
+        {
+            "setup.py": """
+                from setuptools import setup
+
+                REQS = ["requests>=2", "PyYAML"]
+                SETUP_REQS: tuple[str, ...] = ("cython",)
+                DOCS = ["sphinx"]
+                EXTRAS = {"docs": DOCS, "dev": DOCS + ["ruff"]}
+                UNUSED = ["unrelated"]
+
+                setup(
+                    name="shop",
+                    install_requires=REQS,
+                    setup_requires=SETUP_REQS,
+                    extras_require=EXTRAS,
+                )
+            """
+        },
+    )
+    names = declared_distributions(tmp_path)
+    assert {"requests", "pyyaml", "cython", "sphinx", "ruff"} <= names
+    assert "unrelated" not in names
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'setup(install_requires=["polars>=1"], setup_requires=["cython"])\n',
+        'setup(\n    setup_requires=["cython"],\n    install_requires=["polars>=1"] + unknown(),\n)\n',
+        'print "Python 2"\nsetup(install_requires=["polars>=1"], setup_requires=["cython"])\n',
+    ],
+)
+def test_setup_py_requirements_written_in_the_call(tmp_path, text):
+    write(tmp_path, {"setup.py": text})
+    assert {"polars", "cython"} <= declared_distributions(tmp_path)
+
+
+def test_setup_py_name_that_refers_to_itself_does_not_loop(tmp_path):
+    write(tmp_path, {"setup.py": 'REQS = ["click"]\nREQS = REQS + ["attrs"]\nsetup(install_requires=REQS)\n'})
+    assert {"click", "attrs"} <= declared_distributions(tmp_path)
+
+
 def test_bad_setup_cfg_does_not_hide_other_manifests(tmp_path):
     write(tmp_path, {"setup.cfg": "[options\ninstall_requires = polars", "requirements.txt": "click"})
     assert declared_distributions(tmp_path) == {"click"}
