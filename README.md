@@ -152,9 +152,33 @@ wirecheck check --report summary.md
 | **Cursor** | `wirecheck install cursor` adds two hooks to `.cursor/hooks.json`: a fast check on `afterFileEdit` and a full gate on `stop` (one automatic followup message is sent while errors remain, so the agent gets one chance to fix them before it stops). |
 | **Any MCP client** (Codex, Gemini CLI, Cursor, Claude Code) | `wirecheck mcp` serves `wirecheck_check`, `wirecheck_context`, `wirecheck_contracts`, `wirecheck_lookup`. |
 | **Git** | `wirecheck install git` adds a pre-commit hook that checks staged changes. |
-| **pre-commit** | Add the `wirecheck` hook from this repository to `.pre-commit-config.yaml`; it runs `wirecheck check --staged` once on the whole staged change. |
+| **pre-commit** | Add the `wirecheck` hook from this repository to `.pre-commit-config.yaml` (below); it runs `wirecheck check --staged` once on the whole staged change. |
 | **Pull requests** | the GitHub Action annotates the diff and uploads SARIF to code scanning (below). |
 | **By hand** | `wirecheck check` (working tree vs `HEAD`), `--base origin/main`, `--staged`, `--format json|sarif|github|markdown`, or `--format gitlab` for GitLab Code Quality JSON. |
+
+<details>
+<summary><b>pre-commit</b></summary>
+
+Add this to `.pre-commit-config.yaml` in your repository:
+
+```yaml
+repos:
+  - repo: https://github.com/NAMAN-VERMA-02/wirecheck
+    rev: v0.3.0
+    hooks:
+      - id: wirecheck
+```
+
+Then install the hook:
+
+```bash
+pre-commit install
+```
+
+- pre-commit runs wirecheck in its own environment. A package that your project does not declare is a WC102 error there: declare it, or add it to `known_packages`.
+- The hook checks staged changes only. `pre-commit run --all-files` in CI checks nothing, so use the GitHub Action (below) for pull requests.
+
+</details>
 
 <details>
 <summary><b>GitHub Action</b></summary>
