@@ -1,5 +1,5 @@
-"""Reporters: turn a check result into text, JSON, SARIF, GitHub annotations, GitLab Code Quality, Markdown,
-or the JSON a Claude Code hook prints.
+"""Reporters: turn a check result into text, JSON, SARIF, GitHub annotations, GitLab Code Quality, JUnit XML,
+Markdown, or the JSON a Claude Code hook prints.
 
 Every reporter only reads the result; none of them decides pass or fail. The result
 object is duck-typed (``root``, ``base``, ``findings``, ``files_checked``,
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict
@@ -20,7 +21,7 @@ from urllib.parse import quote
 from . import __version__
 from .model import Finding, Severity
 
-FORMATS = ("text", "json", "sarif", "github", "markdown", "gitlab")
+FORMATS = ("text", "json", "sarif", "github", "markdown", "gitlab", "junit")
 JSON_SCHEMA_VERSION = 1
 TOOL_NAME = "wirecheck"
 INFORMATION_URI = "https://github.com/Naman-verma-02/wirecheck"
@@ -288,6 +289,48 @@ def render_gitlab(result: Any) -> str:
     return json.dumps(entries, indent=2) + "\n"
 
 
+# -------------------------------------------------------------------- junit
+def render_junit(result: Any) -> str:
+    """Render the findings as JUnit XML for CI systems that show test results."""
+    root = getattr(result, "root", None)
+    findings = _findings(result)
+    failures = sum(1 for f in findings if _severity(f) is Severity.ERROR)
+    suites = ET.Element("testsuites")
+    suite = ET.SubElement(
+        suites,
+        "testsuite",
+        name=TOOL_NAME,
+        tests=str(len(findings) or 1),
+        failures=str(failures),
+        errors="0",
+        skipped="0",
+    )
+    if not findings:
+        # Some CI systems reject an empty report, so keep one passing case.
+        ET.SubElement(suite, "testcase", classname=TOOL_NAME, name="no findings")
+    for f in findings:
+        path = _relpath(f.path, root)
+        line = max(1, int(f.line or 1))
+        case = ET.SubElement(
+            suite,
+            "testcase",
+            classname=path or TOOL_NAME,
+            name=f"{f.rule} {path}:{line}",
+            file=path,
+            line=str(line),
+        )
+        detail = f.message + (f"\nFix: {f.hint}" if f.hint else "")
+        if _severity(f) is Severity.ERROR:
+            failure = ET.SubElement(case, "failure", message=f.message, type=f.rule)
+            failure.text = detail
+        else:
+            # Warnings and info stay visible in the report without failing the build.
+            out = ET.SubElement(case, "system-out")
+            out.text = f"{_severity(f).value}: {detail}"
+    ET.indent(suites, space="  ")
+    return ET.tostring(suites, encoding="unicode", xml_declaration=True) + "\n"
+
+
 # ------------------------------------------------------------------- github
 _GH_LEVEL = {"error": "error", "warning": "warning", "info": "notice"}
 
@@ -387,6 +430,8 @@ def render(result: Any, fmt: str = "text", *, color: bool = False) -> str:
         return render_markdown(result)
     if fmt == "gitlab":
         return render_gitlab(result)
+    if fmt == "junit":
+        return render_junit(result)
     raise ValueError(f"unknown format {fmt!r}; choose one of {', '.join(FORMATS)}")
 
 
