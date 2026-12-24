@@ -1,13 +1,16 @@
 """Configuration, dependency oracle and convention miner."""
 
+import json
 from textwrap import dedent
 
 import pytest
 
+from wirecheck import cli
 from wirecheck.config import ALL_RULES, DEFAULT_OFF, DEFAULT_SEVERITY, RULE_DOCS, Config, load_config
 from wirecheck.conventions import CAMEL, PASCAL, SNAKE, UPPER, find_hubs, mine, naming_style
 from wirecheck.deps import DependencyOracle, declared_distributions, normalise
 from wirecheck.index import build_index
+from wirecheck.model import Severity
 
 
 def write(root, files):
@@ -37,6 +40,23 @@ def test_rule_enabled_defaults_and_overrides(tmp_path):
     cfg = load_config(tmp_path)
     assert cfg.rule_enabled("WC506") and not cfg.rule_enabled("WC101") and not cfg.rule_enabled("WC301")
     assert cfg.fail_on.value == "warning"
+
+
+@pytest.mark.parametrize("rule", ["undefined-name", "WC104", "wc104"])
+def test_severity_override_by_rule_name_or_id(tmp_path, capsys, rule):
+    write(
+        tmp_path,
+        {
+            "pyproject.toml": f'[tool.wirecheck.severity]\n{rule} = "warning"\n',
+            "example.py": "result = missing_name\n",
+        },
+    )
+    exit_code = cli.main(["check", "--root", str(tmp_path), "--files", "example.py", "--format", "json"])
+    output = json.loads(capsys.readouterr().out)
+    findings = [f for f in output["findings"] if f["rule"] == "WC104"]
+    assert [f["severity"] for f in findings] == ["warning"]
+    assert exit_code == 0
+    assert load_config(tmp_path).severity == {"WC104": Severity.WARNING}
 
 
 def test_dedicated_config_file_wins_and_bad_config_exits(tmp_path):
