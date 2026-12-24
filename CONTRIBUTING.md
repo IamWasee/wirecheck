@@ -3,6 +3,13 @@
 Thanks for helping. The one rule that matters most: **wirecheck must stay silent on correct code.**
 A false error blocks someone's agent and gets the tool uninstalled.
 
+## Pick an issue
+1. Choose one from the [good first issues](https://github.com/NAMAN-VERMA-02/wirecheck/issues?q=is%3Aissue+state%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee) that nobody has yet.
+2. Comment on it. It gets assigned to you, so two people don't do the same work.
+3. Open a pull request with `Closes #NUMBER` in the text. A draft is welcome if you want an early look.
+
+On your first pull request GitHub holds the tests until a maintainer starts them. You don't need to do anything.
+
 ## Setup
 ```bash
 pip install -e ".[dev]"
