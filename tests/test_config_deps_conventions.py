@@ -69,6 +69,32 @@ def test_declared_dependencies_from_many_formats(tmp_path):
     assert {"requests", "pyyaml", "pytest", "httpx", "black", "mylib", "click"} <= names
 
 
+def test_setup_cfg_inline_and_multiline_requirements(tmp_path):
+    write(
+        tmp_path,
+        {
+            "setup.cfg": """
+                [options]
+                install_requires = polars>=1
+                tests_require = pytest
+                [options.extras_require]
+                docs = sphinx
+                dev =
+                    ruff>=0.6
+                    helper @ https://example.org/a%20file.whl
+                [tool:pytest]
+                install_requires = unrelated
+            """
+        },
+    )
+    assert declared_distributions(tmp_path) == {"polars", "pytest", "sphinx", "ruff", "helper"}
+
+
+def test_bad_setup_cfg_does_not_hide_other_manifests(tmp_path):
+    write(tmp_path, {"setup.cfg": "[options\ninstall_requires = polars", "requirements.txt": "click"})
+    assert declared_distributions(tmp_path) == {"click"}
+
+
 def test_dependency_classification(tmp_path):
     write(tmp_path, {"requirements.txt": "pyyaml\nscikit-learn\n"})
     oracle = DependencyOracle(tmp_path, {"myproj"})
