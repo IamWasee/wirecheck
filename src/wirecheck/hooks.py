@@ -1,4 +1,4 @@
-"""Agent and git integrations: Claude Code hooks and hook installers.
+"""Agent and git integrations: Claude Code and Gemini CLI hooks and hook installers.
 
 Claude Code hook protocol (https://code.claude.com/docs/en/hooks):
 
@@ -9,6 +9,17 @@ Claude Code hook protocol (https://code.claude.com/docs/en/hooks):
 * On exit 0 the hook may print one JSON object: ``{"decision": "block", "reason": ...}``
   for Stop and PostToolUse, ``hookSpecificOutput.additionalContext`` for non-blocking
   context, and ``systemMessage`` for a warning shown to the user.
+
+Gemini CLI hook protocol (https://geminicli.com/docs/hooks/reference/):
+
+* Same JSON on stdin and stdout. ``AfterAgent`` is the full gate: it adds ``prompt``,
+  ``prompt_response`` and ``stop_hook_active`` (true on a retry forced by this hook),
+  and ``{"decision": "deny", "reason": ...}`` rejects the response and forces a retry.
+  ``AfterTool`` adds ``tool_name``, ``tool_input`` (``file_path`` for write_file/replace)
+  and ``tool_response``; ``deny`` replaces the tool result with ``reason`` and
+  ``hookSpecificOutput.additionalContext`` appends context to it.
+* Hooks live in ``.gemini/settings.json`` in the same shape as Claude Code settings,
+  except ``timeout`` is in milliseconds, not seconds.
 
 A wirecheck bug must never block an agent: every hook entry point swallows its own
 errors, prints nothing and exits 0.
@@ -115,22 +126,23 @@ def _atomic_write(path: Path, text: str, mode: int | None = None) -> None:
 
 
 # ------------------------------------------------------------- hook runners
-def claude_stop(payload: dict) -> dict | None:
-    """Full gate on the working tree vs HEAD. None lets Claude stop."""
-    from . import engine, report
+def _full_gate(payload: dict, message: Any, transcript: Any, make_payload: Any, session: str) -> dict | None:
+    """Full gate on the working tree vs HEAD, shared by Claude Stop and Gemini AfterAgent.
+
+    None lets the agent finish. The loop guard lets it finish anyway when it already
+    retried once because of exactly these findings and could not resolve them.
+    """
+    from . import engine
 
     root = find_repo_root(payload.get("cwd") or os.getcwd())
     threshold = _fail_on(root)
-    transcript = payload.get("transcript_path")
-    message = payload.get("last_assistant_message")
     result = engine.run_check(
         root,
         include_contracts=False,
         report=message if isinstance(message, str) else None,
         transcript=transcript if transcript and Path(transcript).is_file() else None,
     )
-    out = report.claude_stop_payload(result, threshold)
-    session = str(payload.get("session_id") or "")
+    out = make_payload(result, threshold)
     state = _load_state(root)
     if out is None:
         if state.pop(session, None) is not None:
@@ -139,7 +151,7 @@ def claude_stop(payload: dict) -> dict | None:
     fp = _fingerprint(result, threshold)
     previous = state.get(session, {}) if isinstance(state.get(session), dict) else {}
     if payload.get("stop_hook_active") and previous.get("fingerprint") == fp:
-        # Claude already continued once because of exactly these findings and could not
+        # The agent already continued once because of exactly these findings and could not
         # resolve them: let it stop rather than loop, and tell the user.
         state.pop(session, None)
         _save_state(root, state)
@@ -155,8 +167,40 @@ def claude_stop(payload: dict) -> dict | None:
     return out
 
 
-def claude_post_tool(payload: dict) -> dict | None:
-    """Fast per-file check of the file an Edit/Write/MultiEdit just touched."""
+def claude_stop(payload: dict) -> dict | None:
+    """Full gate on Claude Code Stop. None lets Claude stop."""
+    from . import report
+
+    return _full_gate(
+        payload,
+        payload.get("last_assistant_message"),
+        payload.get("transcript_path"),
+        report.claude_stop_payload,
+        str(payload.get("session_id") or ""),
+    )
+
+
+def gemini_after_agent(payload: dict) -> dict | None:
+    """Full gate on Gemini CLI AfterAgent. None lets Gemini finish.
+
+    The final response is checked as the report. Gemini's transcript_path is a JSON
+    session transcript, not the Claude Code JSONL the claims check reads, so it is
+    not passed on. The state key is prefixed so a Gemini session can never share
+    loop guard state with a Claude Code session in the same repository.
+    """
+    from . import report
+
+    return _full_gate(
+        payload,
+        payload.get("prompt_response"),
+        None,
+        report.gemini_after_agent_payload,
+        f"gemini:{payload.get('session_id') or ''}",
+    )
+
+
+def _post_tool(payload: dict, make_payload: Any) -> dict | None:
+    """Fast per-file check of the file a file-writing tool just touched."""
     tool_input = payload.get("tool_input") or {}
     file_path = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
     if not file_path or not str(file_path).endswith(PY_SUFFIXES):
@@ -173,13 +217,32 @@ def claude_post_tool(payload: dict) -> dict | None:
         if root is None or not target.is_relative_to(root):
             return None
     rel = target.relative_to(root).as_posix()
-    from . import engine, report
+    from . import engine
 
     result = engine.run_check(root, paths=[rel], rules=set(engine.FAST_RULES), include_contracts=False)
-    return report.claude_post_tool_payload(result)
+    return make_payload(result)
 
 
-HOOKS = {"claude-stop": claude_stop, "claude-post-tool": claude_post_tool}
+def claude_post_tool(payload: dict) -> dict | None:
+    """Fast check after a Claude Code Edit/Write/MultiEdit."""
+    from . import report
+
+    return _post_tool(payload, report.claude_post_tool_payload)
+
+
+def gemini_after_tool(payload: dict) -> dict | None:
+    """Fast check after a Gemini CLI write_file/replace."""
+    from . import report
+
+    return _post_tool(payload, report.gemini_after_tool_payload)
+
+
+HOOKS = {
+    "claude-stop": claude_stop,
+    "claude-post-tool": claude_post_tool,
+    "gemini-after-agent": gemini_after_agent,
+    "gemini-after-tool": gemini_after_tool,
+}
 
 
 def run_hook(kind: str, stdin: IO[str] | None = None, stdout: IO[str] | None = None) -> int:
@@ -234,10 +297,10 @@ def _has_command(entries: Any, needle: str) -> bool:
     return False
 
 
-def install_claude(root: Path, command: str | None = None) -> InstallResult:
-    """Merge our Stop and PostToolUse hooks into `.claude/settings.json`, keeping everything else."""
+def _install_hooks(root: Path, settings_dir_name: str, wanted: list, command: str | None) -> InstallResult:
+    """Merge our hooks into `<settings_dir_name>/settings.json`, keeping everything else."""
     command = command or wirecheck_command()
-    settings_dir = root / ".claude"
+    settings_dir = root / settings_dir_name
     path = settings_dir / "settings.json"
     original: str | None = None
     data: dict = {}
@@ -255,10 +318,6 @@ def install_claude(root: Path, command: str | None = None) -> InstallResult:
         raise ValueError(f'"hooks" in {path} is not a JSON object')
 
     added = []
-    wanted = [
-        ("Stop", None, "hook claude-stop", 180),
-        ("PostToolUse", "Edit|Write|MultiEdit", "hook claude-post-tool", 60),
-    ]
     for event, matcher, sub, timeout in wanted:
         entries = hooks.setdefault(event, [])
         if not isinstance(entries, list):
@@ -281,6 +340,32 @@ def install_claude(root: Path, command: str | None = None) -> InstallResult:
         _atomic_write(backup, original)
     _atomic_write(path, json.dumps(data, indent=2) + "\n")
     return InstallResult(path, True, f"added {', '.join(added)} hook(s) to {path}", backup)
+
+
+def install_claude(root: Path, command: str | None = None) -> InstallResult:
+    """Merge our Stop and PostToolUse hooks into `.claude/settings.json`, keeping everything else."""
+    wanted = [
+        ("Stop", None, "hook claude-stop", 180),
+        ("PostToolUse", "Edit|Write|MultiEdit", "hook claude-post-tool", 60),
+    ]
+    return _install_hooks(root, ".claude", wanted, command)
+
+
+def install_gemini(root: Path, command: str | None = None) -> InstallResult:
+    """Merge our AfterAgent and AfterTool hooks into `.gemini/settings.json`, keeping everything else.
+
+    Gemini CLI timeouts are in milliseconds, so these are the Claude Code values times 1000.
+    """
+    wanted = [
+        ("AfterAgent", None, "hook gemini-after-agent", 180_000),
+        ("AfterTool", "write_file|replace", "hook gemini-after-tool", 60_000),
+    ]
+    command = command or wirecheck_command()
+    # Gemini CLI runs hooks through PowerShell on Windows, where a quoted path
+    # at the start of a line is only a string. The call operator runs it.
+    if sys.platform == "win32" and command[:1] in ("'", '"'):
+        command = f"& {command}"
+    return _install_hooks(root, ".gemini", wanted, command)
 
 
 GIT_HOOK_MARKER = "# installed by wirecheck"
