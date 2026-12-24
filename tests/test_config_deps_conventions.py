@@ -101,6 +101,27 @@ def test_conda_channel_prefix_is_declared(tmp_path):
     assert "conda-forge" not in names
 
 
+def test_conda_dependencies_key_with_comment_is_declared(tmp_path):
+    write(
+        tmp_path,
+        {
+            "environment.yml": """
+                name: demo
+                channels:
+                  - conda-forge
+                dependencies:  # core
+                  - conda-forge::polars=1.0
+                  - pip:
+                    - requests
+                """,
+        },
+    )
+    names = declared_distributions(tmp_path)
+    assert "polars" in names
+    assert "requests" in names
+    assert "conda-forge" not in names
+
+
 # conventions ----------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "name, style",
