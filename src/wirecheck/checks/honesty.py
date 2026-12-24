@@ -35,6 +35,17 @@ def _owner_class(m: Module, sym: Symbol) -> str:
     return sym.qualname.split(".")[0] if "." in sym.qualname else ""
 
 
+def _is_abstract_base(m: Module, base: str) -> bool:
+    """`base` is ABC or Protocol, as written or behind an import alias (`import typing as t`)."""
+    base = base.split("[")[0]
+    if base in _ABSTRACT_BASES:
+        return True
+    local, _, rest = base.partition(".")
+    # Any import counts: `try: from typing ... except ImportError: from typing_extensions ...` binds the alias twice.
+    real = (".".join(filter(None, (imp.module, imp.name, rest))) for imp in m.imports if imp.alias == local)
+    return any(name in _ABSTRACT_BASES for name in real)
+
+
 def _is_abstract_context(ctx: CheckContext, m: Module, sym: Symbol) -> bool:
     if set(sym.decorators) & _ABSTRACT_DECORATORS:
         return True
@@ -44,7 +55,7 @@ def _is_abstract_context(ctx: CheckContext, m: Module, sym: Symbol) -> bool:
     info = m.classes.get(owner)
     cls_sym = m.symbols.get(owner)
     bases = set(cls_sym.bases if cls_sym else []) | set(info.bases if info else [])
-    if bases & _ABSTRACT_BASES or any(b.split("[")[0] in _ABSTRACT_BASES for b in bases):
+    if any(_is_abstract_base(m, b) for b in bases):
         return True
     fq = f"{m.name}.{owner}"
     idx = ctx.index

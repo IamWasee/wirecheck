@@ -111,6 +111,89 @@ def test_wc401_silent_for_abstract_protocol_base_and_noop(repo):
     assert not findings_for(repo.check(), "WC401")
 
 
+def test_wc401_silent_for_aliased_abc_and_protocol(repo):
+    repo.write(
+        _pay(
+            """
+            import abc as a
+            import typing as t
+            from abc import ABC as Base
+            from typing import Protocol as Proto
+
+            T = t.TypeVar("T")
+
+
+            class Reader(t.Protocol):
+                def read(self) -> bytes: ...
+
+
+            class Box(t.Protocol[T]):
+                def get(self) -> T: ...
+
+
+            class Writer(Proto):
+                def write(self, data): ...
+
+
+            class Gateway(Base):
+                def send(self, amount):
+                    raise NotImplementedError
+
+
+            class Store(metaclass=a.ABCMeta):
+                def load(self, key):
+                    raise NotImplementedError
+            """
+        )
+    )
+    assert not findings_for(repo.check(), "WC401")
+
+
+def test_wc401_silent_when_the_alias_has_a_fallback_import(repo):
+    repo.write(
+        _pay(
+            """
+            try:
+                from typing import Protocol as P
+            except ImportError:
+                from typing_extensions import Protocol as P
+
+
+            class Reader(P):
+                def read(self) -> bytes: ...
+            """
+        )
+    )
+    assert not findings_for(repo.check(), "WC401")
+
+
+def test_wc401_an_alias_that_is_not_abc_or_typing_is_still_reported(repo):
+    # `t` is the project's own module here, and its `Protocol` is a normal class.
+    repo.write({"app/t.py": "class Protocol:\n    version = 1\n"}).commit("t")
+    repo.write(
+        _pay(
+            """
+            import typing as ty
+            from app import t
+
+            T = ty.TypeVar("T")
+
+
+            class Http(t.Protocol):
+                def read(self):
+                    raise NotImplementedError
+
+
+            class Names(ty.Generic[T]):
+                def first(self):
+                    raise NotImplementedError
+            """
+        )
+    )
+    found = findings_for(repo.check(), "WC401")
+    assert {f.symbol for f in found} == {"Http.read", "Names.first"}
+
+
 def test_wc401_silent_in_tests(repo):
     repo.write({"tests/test_pay.py": dedent(BASE["tests/test_pay.py"]) + "\n\ndef helper():\n    pass\n"})
     assert not findings_for(repo.check(), "WC401")
