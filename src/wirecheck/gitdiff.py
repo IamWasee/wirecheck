@@ -331,6 +331,13 @@ def read_blobs(root: Path, specs: Iterable[str]) -> dict[str, bytes | None]:
     return result
 
 
+def decode_text(raw: bytes) -> str:
+    """UTF-8, or UTF-16 when the file starts with its byte order mark (`pip freeze >` in PowerShell 5.1)."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", "replace")
+    return raw.decode("utf-8-sig", "replace")
+
+
 @dataclass
 class StagedTree:
     """Regular files in the index, addressed by blob ID, independent of local edits."""
@@ -377,7 +384,7 @@ class StagedTree:
                 raw = data[self.blobs[p]]
                 if raw is None:
                     raise GitError(f"could not read staged file {p}")
-                texts[p] = decode_source(raw) if p.endswith(".py") else raw.decode("utf-8-sig", "replace")
+                texts[p] = decode_source(raw) if p.endswith(".py") else decode_text(raw)
         return texts
 
 
