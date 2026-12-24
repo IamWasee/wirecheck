@@ -84,6 +84,43 @@ def test_style_rules_fire_on_drift(repo):
     assert not findings_for(result, "WC506") and not findings_for(result, "WC507")  # off by default
 
 
+BARE_EXCEPT = """
+def store(order):
+    try:
+        order.save()
+    except:
+{handler}
+"""
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        "        raise",
+        "        order.rollback()\n        raise",
+        "        if order.open:\n            order.rollback()\n        raise",
+    ],
+)
+def test_bare_except_that_raises_again_is_not_reported(repo, handler):
+    repo.write({"app/store.py": BARE_EXCEPT.format(handler=handler), "app/mod0.py": "import app.store\n" + _module(0)})
+    assert not findings_for(repo.check(), "WC503")
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        "        order.rollback()",
+        "        if order.open:\n            raise",
+        "        def retry():\n            raise",
+        "        raise ValueError(order)",
+    ],
+)
+def test_bare_except_that_may_hide_the_error_is_reported(repo, handler):
+    repo.write({"app/store.py": BARE_EXCEPT.format(handler=handler), "app/mod0.py": "import app.store\n" + _module(0)})
+    (f,) = findings_for(repo.check(), "WC503")
+    assert (f.path, f.line) == ("app/store.py", 4)
+
+
 def test_docstring_and_type_rules_can_be_enabled(tmp_path):
     repo = _repo(tmp_path, 'enable = ["WC506", "type-hint-drift"]')
     repo.write({"app/newmod.py": NEW_MODULE, "app/mod0.py": "import app.newmod\n" + _module(0)})
