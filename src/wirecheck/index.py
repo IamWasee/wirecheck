@@ -16,7 +16,8 @@ import json
 import os
 import re
 import subprocess
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, is_dataclass
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from . import __version__
@@ -314,8 +315,15 @@ class ProjectIndex:
     _subclasses: dict[str, set[str]] | None = None
     _foreign_stores: set[str] | None = None
     _base_cache: dict[str, list[Ref | None]] = field(default_factory=dict)
-    _parse_cache: dict = field(default_factory=dict)  # loaded entries, keyed "sha:path:name"
-    _parse_used: dict = field(default_factory=dict)  # entries to persist
+    # Loaded cache entries not consumed yet, keyed "sha:path:name". Entries are
+    # popped as they are turned into modules, so a warm run does not retain a
+    # serialized copy of every module next to the module itself.
+    _parse_cache: dict[str, dict] = field(default_factory=dict)
+    _parse_cache_keys: set[str] = field(default_factory=set)  # keys present in the cache file
+    # Modules to persist, by cache key. These are references to modules the
+    # index already holds; they are serialized one at a time on save, never
+    # kept as a second serialized copy while the index is live.
+    _parse_used: dict[str, Module] = field(default_factory=dict)
     _cache_dirty: bool = False
     use_cache: bool = True
     staged_tree: StagedTree | None = None
@@ -327,30 +335,42 @@ class ProjectIndex:
 
     # ------------------------------------------------------------ parse cache
     def parse_cached(self, source: str, rel: str, name: str, is_test: bool) -> Module:
-        """Parse `source`, reusing an earlier parse of identical content at the same path."""
+        """Parse `source`, reusing an earlier parse of identical content at the same path.
+
+        The returned module is a fresh copy: callers may mutate it (the base
+        revision lookup sets `importable`) without touching the indexed module
+        or what will be written to the cache.
+        """
         key = _cache_key(source, rel, name, is_test)
-        entry = self._parse_used.get(key) or self._parse_cache.get(key)
+        used = self._parse_used.get(key)
+        if used is not None:
+            return _module_from_dict(_module_to_dict(used))
+        entry = self._parse_cache.pop(key, None)
         if entry is not None:
             try:
                 mod = _module_from_dict(entry)
-                self._parse_used[key] = entry
-                return mod
             except (KeyError, TypeError, ValueError):
                 pass
+            else:
+                self._parse_used[key] = mod
+                return _module_from_dict(_module_to_dict(mod))
         mod = parse_module(source, rel, name, is_test=is_test)
         self.remember(key, mod)
         return mod
 
     def remember(self, key: str, mod: Module) -> None:
         if self.use_cache:
-            self._parse_used[key] = _module_to_dict(mod)
+            self._parse_used[key] = mod
             self._cache_dirty = True
 
     def save_cache(self) -> None:
         """Persist parses used in this run (stale entries are dropped)."""
-        if self.use_cache and (self._cache_dirty or set(self._parse_used) != set(self._parse_cache)):
+        if self.use_cache and (self._cache_dirty or set(self._parse_used) != self._parse_cache_keys):
             _save_cache(self.root, self._parse_used)
-            self._parse_cache = dict(self._parse_used)
+            # Entries that were never used are gone from the file too, so the
+            # loaded copies can go. Used parses stay reachable as modules.
+            self._parse_cache = {}
+            self._parse_cache_keys = set(self._parse_used)
             self._cache_dirty = False
 
     # ------------------------------------------------------------ modules
@@ -895,17 +915,39 @@ def _module_from_dict(d: dict) -> Module:
     return Module(**d)
 
 
+_FIELD_NAMES: dict[type, tuple[str, ...]] = {}
+
+
+def _plain(value):
+    """A JSON ready copy of a model value, without deepcopying or mutating it.
+
+    Containers are copied shallowly and nested dataclasses become dicts, so the
+    result can be dumped or turned back into a module while the original stays
+    untouched. An unloaded `_Deferred` list already holds plain dicts, so it
+    serializes from those instead of materializing every object just to save.
+    """
+    if isinstance(value, _Deferred):
+        if value._make is not None:
+            return list(value._raw)
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted(value)
+    cls = type(value)
+    names = _FIELD_NAMES.get(cls)
+    if names is None:
+        if not is_dataclass(value) or isinstance(value, type):
+            return value
+        names = tuple(f.name for f in dataclass_fields(value))
+        _FIELD_NAMES[cls] = names
+    return {name: _plain(getattr(value, name)) for name in names}
+
+
 def _module_to_dict(m: Module) -> dict:
-    for key in ("attr_refs", "name_loads", "name_calls", "member_accesses"):
-        value = getattr(m, key)
-        if isinstance(value, _Deferred):
-            setattr(m, key, list(value))
-    d = asdict(m)
-    for key in _SET_FIELDS:
-        d[key] = sorted(d[key])
-    for c in d["classes"].values():
-        c["class_attrs"] = sorted(c["class_attrs"])
-        c["instance_attrs"] = sorted(c["instance_attrs"])
+    d = _plain(m)
     d["suppressions"] = {str(k): sorted(v) for k, v in m.suppressions.items()}
     return d
 
@@ -926,7 +968,14 @@ def _load_cache(root: Path) -> dict:
     return files if isinstance(files, dict) else {}
 
 
-def _save_cache(root: Path, entries: dict) -> None:
+def _save_cache(root: Path, entries: dict[str, Module]) -> None:
+    """Write the cache one module at a time.
+
+    Building one dict and one JSON string for the whole cache would briefly
+    hold a second serialized copy of every module on top of the index, which
+    is exactly the peak a cold run on a large repository cannot afford. The
+    file format is unchanged.
+    """
     p = _cache_path(root)
     with contextlib.suppress(OSError):
         p.parent.mkdir(exist_ok=True)
@@ -934,9 +983,20 @@ def _save_cache(root: Path, entries: dict) -> None:
         if not gitignore.exists():
             gitignore.write_text("*\n", encoding="utf-8")
         tmp = p.with_name(f"cache.{os.getpid()}.tmp")
-        tmp.write_text(
-            json.dumps({"schema": _CACHE_SCHEMA, "version": __version__, "files": entries}), encoding="utf-8"
-        )
+        try:
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(f'{{"schema": {_CACHE_SCHEMA}, "version": {json.dumps(__version__)}, "files": {{')
+                for i, (key, mod) in enumerate(entries.items()):
+                    if i:
+                        fh.write(", ")
+                    fh.write(json.dumps(key))
+                    fh.write(": ")
+                    fh.write(json.dumps(_module_to_dict(mod)))
+                fh.write("}}")
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            raise
         tmp.replace(p)
 
 
@@ -957,20 +1017,59 @@ def _read_sources(root: Path, py_files: list[str], overrides: dict[str, str | No
     return out
 
 
-def _parse_job(job: tuple[str, str, str, bool]) -> dict:
-    source, rel, name, is_test = job
-    return _module_to_dict(parse_module(source, rel, name, is_test=is_test))
+_ParseJob = tuple[str, str, str, bool]
 
 
-def _parse_many(jobs: list[tuple[str, str, str, bool]]) -> list[Module]:
-    if len(jobs) >= _PARALLEL_THRESHOLD and (os.cpu_count() or 1) > 1:
+def _parse_chunk(jobs: list[_ParseJob]) -> list[dict]:
+    return [_module_to_dict(parse_module(src, rel, name, is_test=is_test)) for src, rel, name, is_test in jobs]
+
+
+def _parse_serial(jobs: list[_ParseJob]):
+    """Yield parsed modules, releasing each source text as it is consumed."""
+    for i, job in enumerate(jobs):
+        jobs[i] = None  # type: ignore[assignment]
+        source, rel, name, is_test = job
+        yield parse_module(source, rel, name, is_test=is_test)
+
+
+def _parse_many(jobs: list[_ParseJob]):
+    """Yield parsed modules in job order, streaming instead of listing them.
+
+    Only a bounded window of chunks is in flight, so finished results and
+    source texts are released as the caller consumes them rather than being
+    held for the whole repository. Any pool failure falls back to serial
+    parsing for the chunks not yielded yet.
+    """
+    workers = min(8, os.cpu_count() or 1)
+    if len(jobs) < _PARALLEL_THRESHOLD or workers <= 1:
+        yield from _parse_serial(jobs)
+        return
+    chunks = [jobs[i : i + 16] for i in range(0, len(jobs), 16)]
+    jobs.clear()
+    done = 0  # chunks already yielded
+    try:
+        pool = concurrent.futures.ProcessPoolExecutor(max_workers=workers)
+    except Exception:  # noqa: BLE001 - pool could not start; serial parsing below
+        pool = None
+    if pool is not None:
         try:
-            workers = min(8, os.cpu_count() or 1)
-            with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-                return [_module_from_dict(d) for d in pool.map(_parse_job, jobs, chunksize=16)]
-        except Exception:  # noqa: BLE001 - any pool failure falls back to serial parsing
-            pass
-    return [parse_module(src, rel, name, is_test=is_test) for src, rel, name, is_test in jobs]
+            pending: dict[int, concurrent.futures.Future] = {}
+            submitted = 0
+            while done < len(chunks):
+                try:
+                    while submitted < len(chunks) and len(pending) < workers * 2:
+                        pending[submitted] = pool.submit(_parse_chunk, chunks[submitted])
+                        submitted += 1
+                    mods = [_module_from_dict(d) for d in pending.pop(done).result()]
+                except Exception:  # noqa: BLE001 - any pool failure falls back to serial parsing below
+                    break
+                chunks[done] = []
+                done += 1
+                yield from mods
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+    for chunk in chunks[done:]:
+        yield from _parse_serial(chunk)
 
 
 def build_index(
@@ -1006,8 +1105,9 @@ def build_index(
 
     index.use_cache = use_cache
     index._parse_cache = _load_cache(root) if use_cache else {}
+    index._parse_cache_keys = set(index._parse_cache)
     ready: dict[str, Module] = {}
-    jobs: list[tuple[str, str, str, bool]] = []
+    jobs: list[_ParseJob] = []
     keys: dict[str, str] = {}
     hits = 0
     for rel, source in sources.items():
@@ -1015,20 +1115,28 @@ def build_index(
         is_test = cfg.is_test(rel)
         key = _cache_key(source, rel, name, is_test)
         keys[rel] = key
-        entry = index._parse_cache.get(key)
+        # Pop the entry: once it is a module, keeping the serialized form too
+        # would double the memory of every cache hit for the whole run.
+        entry = index._parse_cache.pop(key, None)
         if entry is not None:
             try:
-                ready[rel] = _module_from_dict(entry)
-                index._parse_used[key] = entry
-                hits += 1
-                continue
+                mod = _module_from_dict(entry)
             except (KeyError, TypeError, ValueError):
                 pass
+            else:
+                ready[rel] = mod
+                index._parse_used[key] = mod
+                hits += 1
+                continue
         jobs.append((source, rel, name, is_test))
-
+    # Source texts of cache hits are dead now; misses live on in their job
+    # until the streaming parser consumes them.
+    del sources
+    parsed = len(jobs)
     for mod in _parse_many(jobs):
         ready[mod.path] = mod
         index.remember(keys[mod.path], mod)
+    del jobs, keys
 
     for rel in sorted(ready):
         mod = ready[rel]
@@ -1045,7 +1153,7 @@ def build_index(
     index.text_files = text_files
     for rel in text_files:
         if staged_tree is not None:
-            text = config_text.get(rel, "")
+            text = config_text.pop(rel, "")
         else:
             try:
                 if (root / rel).stat().st_size > cfg.max_file_bytes:
@@ -1055,5 +1163,5 @@ def build_index(
                 continue
         index.config_refs.update(_CONFIG_IDENT_RE.findall(text))
 
-    index.stats = {"modules": len(index.by_path), "parsed": len(jobs), "cache_hits": hits}
+    index.stats = {"modules": len(index.by_path), "parsed": parsed, "cache_hits": hits}
     return index
