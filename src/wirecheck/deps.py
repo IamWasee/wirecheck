@@ -12,6 +12,7 @@ import contextlib
 import importlib.metadata
 import importlib.util
 import json
+import os
 import posixpath
 import re
 import sys
@@ -448,13 +449,23 @@ class DependencyOracle:
             or top == "__future__"
         )
 
+    @cached_property
+    def _venv_modules(self) -> set[str]:
+        """Top-level modules in the project's virtual environment: wirecheck often runs from another one."""
+        names: set[str] = set()
+        for venv in {os.environ.get("VIRTUAL_ENV") or self.root / ".venv", self.root / ".venv", self.root / "venv"}:
+            for site in (*Path(venv).glob("Lib/site-packages"), *Path(venv).glob("lib/python*/site-packages")):
+                with contextlib.suppress(OSError):
+                    names |= {p.name.split(".")[0] for p in site.iterdir()}
+        return names
+
     def is_installed(self, top: str) -> bool:
         try:
             if importlib.util.find_spec(top) is not None:
                 return True
         except (ImportError, ValueError):
             pass
-        return top in self.installed_map
+        return top in self.installed_map or top in self._venv_modules
 
     def is_external(self, top: str) -> bool:
         """True when `top` may name a third-party library: declared, or installed outside this repo.

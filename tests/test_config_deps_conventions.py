@@ -141,6 +141,17 @@ def test_declared_dependencies_reads_utf16_requirements_and_includes(tmp_path, e
     assert declared_distributions(tmp_path) == {"requests", "pyyaml"}
 
 
+@pytest.mark.parametrize("site", [".venv/Lib/site-packages", "venv/lib/python3.13/site-packages"])
+def test_package_in_the_projects_own_venv_is_installed(tmp_path, monkeypatch, site):
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    (tmp_path / site / "first_fake_pkg").mkdir(parents=True)
+    (tmp_path / site / "second_fake_pkg.py").write_text("")
+    (tmp_path / site / "third_fake_pkg-1.0.dist-info").mkdir()
+    oracle = DependencyOracle(tmp_path, set())
+    assert oracle.classify("first_fake_pkg") == oracle.classify("second_fake_pkg") != "unknown"
+    assert oracle.classify("third_fake_pkg") == "unknown"
+
+
 def test_staged_check_reads_utf16_requirements_and_includes(tmp_path):
     repo = Repo(tmp_path).write({"app/__init__.py": "", "app/a.py": "X = 1\n"})
     (tmp_path / "requirements.txt").write_bytes("-r dev.txt\r\nfirst_fake_pkg==1\r\n".encode("utf-16"))
