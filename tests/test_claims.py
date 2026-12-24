@@ -332,6 +332,18 @@ def test_node_test_runner_output(tmp_path):
     assert _test_result(tmp_path, "node --test", "\u2139 tests 14\n\u2139 pass 13\n\u2139 fail 1") == "contradicted"
 
 
+def test_mocha_output(tmp_path):
+    ok, bad = "  5 passing (20ms)\n", "  1 failing\n\n  1) adds two numbers:\n"
+    assert _test_result(tmp_path, "npx mocha", ok) == "backed"
+    assert _test_result(tmp_path, "npx mocha", ok + "  2 pending\n") == "backed"
+    assert _test_result(tmp_path, "npx mocha", ok + bad) == "contradicted"
+    assert _test_result(tmp_path, "npx mocha | head -3", "  5 passing (20ms)\r\n  12 failing\r\n") == "contradicted"
+    assert _test_result(tmp_path, "npx mocha", "  0 passing (2ms)\n" + bad) == "contradicted"
+    # No failure: a zero, and a passing test with such a title.
+    assert _test_result(tmp_path, "npx mocha", ok + "  0 failing\n") == "backed"
+    assert _test_result(tmp_path, "npx mocha", "    \u2714 counts 1 passing and 2 failing\n" + ok) == "backed"
+
+
 def test_js_totals_decide_over_an_error_in_the_output(tmp_path):
     noise = "ERROR could not reach the cache, going on\n"
     vitest = " Test Files  9 passed (9)\n      Tests  137 passed (137)"
