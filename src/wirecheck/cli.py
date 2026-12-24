@@ -122,8 +122,11 @@ def cmd_check(args: argparse.Namespace) -> int:
     if args.output:
         text = report.render(result, args.format, color=False)
         out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text, encoding="utf-8")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise UsageError(f"--output: cannot write {out}: {exc}") from exc
         print(report.summary_line(result), file=sys.stderr)
     else:
         text = report.render(result, args.format, color=args.format == "text" and _use_color(args, sys.stdout))
