@@ -95,6 +95,35 @@ def test_wrong_setting_type_names_the_setting_and_expected_type(tmp_path, settin
         load_config(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ('fail_on = "warn"', "fail_on: 'warn' is not a severity; use error, warning or info"),
+        ('severity = { WC104 = "high" }', "severity.WC104: 'high' is not a severity; use error, warning or info"),
+        (
+            'severity = { undefined-name = "off" }',
+            "severity.undefined-name: 'off' is not a severity; use error, warning or info",
+        ),
+        ("min_confidence = 5", "min_confidence must be between 0 and 1"),
+        ("min_confidence = -0.1", "min_confidence must be between 0 and 1"),
+        ("min_confidence = nan", "min_confidence must be between 0 and 1"),
+        ("min_support = 0", "min_support must be at least 1"),
+        ("min_support = -1", "min_support must be at least 1"),
+    ],
+)
+def test_setting_value_that_makes_no_sense_names_the_setting(tmp_path, line, message):
+    write(tmp_path, {".wirecheck.toml": f"{line}\n"})
+    with pytest.raises(SystemExit) as raised:
+        load_config(tmp_path)
+    assert str(raised.value) == f"wirecheck: could not read configuration file .wirecheck.toml: {message}"
+
+
+def test_setting_values_at_the_limits_are_accepted(tmp_path):
+    write(tmp_path, {".wirecheck.toml": 'min_confidence = 0\nmin_support = 1\nfail_on = "INFO"\n'})
+    cfg = load_config(tmp_path)
+    assert (cfg.min_confidence, cfg.min_support, cfg.fail_on) == (0.0, 1, Severity.INFO)
+
+
 def test_check_reports_a_string_disable_as_a_usage_error(tmp_path, capsys):
     write(tmp_path, {"pyproject.toml": '[tool.wirecheck]\ndisable = "WC104"\n', "example.py": "x = 1\n"})
     assert cli.main(["check", "--root", str(tmp_path), "--files", "example.py"]) == 2

@@ -240,6 +240,13 @@ def _rule_key(value: object) -> str:
     return text.upper() if text.upper().startswith("WC") else text
 
 
+def _severity(setting: str, value: str) -> Severity:
+    try:
+        return Severity(value.lower())
+    except ValueError:
+        raise ValueError(f"{setting}: {value!r} is not a severity; use error, warning or info") from None
+
+
 def _apply(cfg: Config, data: dict) -> None:
     for key in ("source_roots", "exclude", "entry_points", "tests", "disable", "enable", "known_packages"):
         if key in data:
@@ -264,18 +271,22 @@ def _apply(cfg: Config, data: dict) -> None:
         if not isinstance(severity, dict) or not all(isinstance(level, str) for level in severity.values()):
             raise ValueError("severity must be a table of strings")
         rule_ids = {name: rule_id for rule_id, name in ALL_RULES.items()}
-        cfg.severity = {rule_ids.get(k.lower(), k.upper()): Severity(v.lower()) for k, v in severity.items()}
+        cfg.severity = {rule_ids.get(k.lower(), k.upper()): _severity(f"severity.{k}", v) for k, v in severity.items()}
     if "fail_on" in data:
         if not isinstance(data["fail_on"], str):
             raise ValueError("fail_on must be a string")
-        cfg.fail_on = Severity(data["fail_on"].lower())
+        cfg.fail_on = _severity("fail_on", data["fail_on"])
     if "min_confidence" in data:
         if type(data["min_confidence"]) not in (int, float):
             raise ValueError("min_confidence must be a number")
+        if not 0 <= data["min_confidence"] <= 1:
+            raise ValueError("min_confidence must be between 0 and 1")
         cfg.min_confidence = float(data["min_confidence"])
     if "min_support" in data:
         if type(data["min_support"]) is not int:
             raise ValueError("min_support must be an integer")
+        if data["min_support"] < 1:
+            raise ValueError("min_support must be at least 1")
         cfg.min_support = data["min_support"]
     if "decorated_is_wired" in data:
         if not isinstance(data["decorated_is_wired"], bool):
