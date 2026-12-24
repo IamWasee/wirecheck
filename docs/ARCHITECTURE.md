@@ -224,6 +224,14 @@ With Git available, only the final diff supplies evidence for changed code.
 `CheckResult.claim_verdicts` carries the evidence for each claim. Text, Markdown and
 JSON expose those verdicts independently of the findings that set the exit code.
 
+**Trust report (`trust.py`)**
+
+Reads the local Claude Code logs line by line and keeps one small state: what ran since the last code edit. Each
+command is split into simple commands, and each program is a known test runner, named like a test, the changed code
+or a build, harmless (`cat`, `git`), or unknown. "Nothing was run" needs every program to be harmless; an unknown
+one gives `unclear`. Commands that were denied never ran. Answers to calls that do not matter, mostly file reads,
+are skipped before decoding, which is most of a log.
+
 ### H. Reporters (`report.py`)
 `text` (grouped, each finding with its ground-truth fix), `json`, `sarif` 2.1.0 (GitHub
 code scanning), `github` (workflow annotations), `markdown` (PR comment), and the

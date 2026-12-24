@@ -7,6 +7,7 @@ the standard library, what the project declares, and what is installed.
 
 from __future__ import annotations
 
+import configparser
 import contextlib
 import importlib.metadata
 import importlib.util
@@ -188,12 +189,15 @@ def _parse_manifests(files: dict[str, str]) -> set[str]:
         if path.endswith((".txt", ".in", ".lock")):
             names |= _names_from_requirements(text.splitlines())
     if "setup.cfg" in files:
-        text = files["setup.cfg"]
-        block = re.findall(r"(?:install_requires|tests_require)\s*=\s*\n((?:[ \t]+.+\n?)+)", text)
-        for b in block:
-            names |= _names_from_requirements(b.splitlines())
-        for b in re.findall(r"\[options\.extras_require\]\n((?:.+\n?)+?)(?:\n\[|\Z)", text):
-            names |= _names_from_requirements([ln.split("=", 1)[-1] for ln in b.splitlines()])
+        config = configparser.ConfigParser(interpolation=None)
+        with contextlib.suppress(configparser.Error):
+            config.read_string(files["setup.cfg"])
+            for key in ("install_requires", "tests_require"):
+                requirements = config.get("options", key, fallback="")
+                names |= _names_from_requirements(requirements.splitlines())
+            if "options.extras_require" in config:
+                for requirements in config["options.extras_require"].values():
+                    names |= _names_from_requirements(requirements.splitlines())
     if "setup.py" in files:
         text = files["setup.py"]
         for m in re.finditer(r"(?:install_requires|extras_require|tests_require)\s*=", text):
@@ -208,8 +212,23 @@ def _parse_manifests(files: dict[str, str]) -> set[str]:
             pass
     for env in ("environment.yml", "environment.yaml"):
         if env in files:
-            lines = [ln.strip().lstrip("-").strip() for ln in files[env].splitlines()]
-            names |= _names_from_requirements([ln.split("=")[0] for ln in lines if ln and ":" not in ln])
+            in_channels = False
+            specs = []
+            for raw in files[env].splitlines():
+                stripped = raw.split(" #")[0].strip()
+                if stripped == "channels:":
+                    in_channels = True
+                    continue
+                if stripped and not raw[:1].isspace() and stripped.endswith(":"):
+                    in_channels = False
+                if in_channels or not stripped:
+                    continue
+                # Conda may qualify a package with its channel, as in
+                # ``conda-forge::polars=1.0``; only the package name matters.
+                line = stripped.lstrip("-").strip().split("::", 1)[-1].strip()
+                if ":" not in line:
+                    specs.append(line.split("=")[0])
+            names |= _names_from_requirements(specs)
     # Home Assistant integrations declare libraries in custom_components/*/manifest.json.
     for path, text in files.items():
         if not path.endswith("manifest.json"):

@@ -24,6 +24,7 @@ _BUILTIN_NAMES = set(dir(builtins)) | {
     "__module__",
     "__debug__",
     "__all__",
+    "WindowsError",  # only defined on Windows; an alias of OSError there
     "reveal_type",
     "reveal_locals",
 }

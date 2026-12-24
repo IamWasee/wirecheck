@@ -12,7 +12,70 @@ In Claude Code it runs as a hook, so the agent has to fix the errors before it c
 
 No model calls, no API key, no runtime dependencies. Your code is parsed, never executed.
 
-## 🚀 Try it
+## 🚀 Can you trust "done"?
+
+```bash
+uvx wirecheck
+```
+
+No setup: it reads the Claude Code logs already on your machine, and nothing leaves it.
+
+```text
+Can you trust "done"?  100 sessions, 2026-11-25 to 2026-12-23
+
+  Your agent changed code and stopped 235 times.
+
+  █████████                  87   37%  a test passed after the last edit
+  ██                         19    8%  nothing was run after the last edit
+  ████████                   77   33%  the code, a build or a linter ran, but no test
+  █████                      49   21%  something ran, unclear if it tested the change
+                              3    1%  the last test run failed
+```
+
+It says what was run, not whether the agent was honest. A one-line change may need no test. When the log
+does not settle it, it says `unclear`.
+
+### In your status bar
+
+```bash
+pip install wirecheck
+wirecheck install statusline
+```
+
+```text
+✓ tests passed after the last edit
+~ 3 code files changed, no test run since
+✗ 3 code files changed, nothing run since
+✗ the last test run failed
+```
+
+### 🧪 Does it look at its own work?
+
+[A study of 143,209 agent runs and 117 models](https://arxiv.org/abs/2611.17440) counted how often an agent runs
+`git diff`, `git status` or `git show` after its last edit. For Opus 4.8 in Claude Code: **12.7%** of runs at low
+effort, **66.8%** at xhigh. The report ends with your own numbers:
+
+```text
+  model              effort  stops  saw its own diff  test passed
+  opus-5-5           medium    178               42%          39%
+  opus-5-6           xhigh      24               62%          21%
+  opus-5-5           xhigh      13               69%          23%
+```
+
+Change `/effort` for a day and run it again.
+
+### 📈 Has your agent changed?
+
+```bash
+wirecheck trend
+```
+
+The same logs, week by week and model by model: how often a test had passed when the agent stopped, how often it
+looked at its own diff, how many times it read or searched per code edit, how often it ran only part of the
+suite, and how often it piped a test into `tail` or `grep`, which loses the exit status. A change is listed only
+when five sessions stand on each side of it. It never says why: your tasks change too.
+
+## 🔍 Check the change itself
 
 ```bash
 pip install wirecheck
@@ -21,8 +84,6 @@ wirecheck install claude    # optional: run it on every Claude Code edit and sto
 ```
 
 Python 3.11+ and Git.
-
-## 🔍 What it finds
 
 ```text
 $ wirecheck check
@@ -87,8 +148,10 @@ wirecheck check --report summary.md
 | Where | How |
 | --- | --- |
 | **Claude Code** | `wirecheck install claude` adds two hooks to `.claude/settings.json`: a fast check after every `Edit`/`Write` (feedback while it works) and a full gate on `Stop` (the agent cannot finish while errors remain; a loop guard lets it stop if it truly cannot fix them). |
+| **Gemini CLI** | `wirecheck install gemini` adds two hooks to `.gemini/settings.json`: a fast check after every `write_file`/`replace` (feedback while it works) and a full gate on `AfterAgent` (the agent cannot finish while errors remain; a loop guard lets it stop if it truly cannot fix them). |
 | **Any MCP client** (Codex, Gemini CLI, Cursor, Claude Code) | `wirecheck mcp` serves `wirecheck_check`, `wirecheck_context`, `wirecheck_contracts`, `wirecheck_lookup`. |
 | **Git** | `wirecheck install git` adds a pre-commit hook that checks staged changes. |
+| **pre-commit** | Add the `wirecheck` hook from this repository to `.pre-commit-config.yaml`; it runs `wirecheck check --staged` once on the whole staged change. |
 | **Pull requests** | the GitHub Action annotates the diff and uploads SARIF to code scanning (below). |
 | **By hand** | `wirecheck check` (working tree vs `HEAD`), `--base origin/main`, `--staged`, `--format json|sarif|github|markdown`, or `--format gitlab` for GitLab Code Quality JSON. |
 
@@ -239,6 +302,8 @@ Silence one line with `# wirecheck: ignore[WC105]` (or `# wirecheck: ignore`).
 
 ## 🚧 Limits
 
+* The trust report and `trend` read Claude Code logs only. They know that a test ran, not whether it covers the
+  change, and they cannot see tests you ran yourself.
 * Python only for now; the checks run on a language-neutral index, and TypeScript is next.
 * Local type inference is intentionally shallow (`self`, annotations, constructor
   assignments, `self.attr` set in `__init__`). wirecheck complements type checkers.
