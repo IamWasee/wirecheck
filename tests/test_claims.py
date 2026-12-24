@@ -90,6 +90,24 @@ def test_dotfiles_and_bullet_paths():
     assert ("file", "add", ".pre-commit-config.yaml") in got
 
 
+def test_backticked_non_ascii_paths_are_taken_whole():
+    # issue #137: Hindi vowel signs are not \w, so _PATH matched only the tail of the name.
+    assert kinds("Updated `app/नाम.py`") == [("file", "change", "app/नाम.py")]
+    assert kinds("Updated `app/café.py`") == [("file", "change", "app/café.py")]
+    assert bad("Updated `app/नाम.py`", ev(C.FileDiff("app/नाम.py", added=["x = 1"]))) == []
+    assert kinds("Added `tool run app/नाम.py`") == []
+
+
+def test_backticked_paths_without_combining_marks_keep_the_path_match():
+    # Only a match that starts after a combining mark takes the whole backticked text.
+    assert kinds("Updated `app\\x.py`") == [("file", "change", "x.py")]
+    assert kinds("Updated `src/**/x.py`") == [("file", "change", "x.py")]
+    assert kinds("Updated `--config=ruff.toml`") == [("file", "change", "ruff.toml")]
+    assert kinds("Updated `https://example.com/docs/x.py`") == []
+    assert bad("Updated `app\\x.py`", ev(C.FileDiff("x.py", added=["y = 1"]))) == []
+    assert bad("Updated `--config=ruff.toml`", ev(C.FileDiff("ruff.toml", added=["a = 1"]))) == []
+
+
 def test_template_type_of_change_box_is_not_a_compat_claim():
     assert kinds("- [x] Bug fix (non-breaking change which fixes an issue)") == []
 
