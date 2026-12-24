@@ -333,6 +333,24 @@ def test_install_gemini_merges_keeps_and_backs_up(tmp_path):
     assert json.loads(settings.read_text()) == data
 
 
+def test_install_gemini_windows_quoted_path_gets_call_operator(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks.sys, "platform", "win32")
+    quoted = r"'C:\proj\.venv\Scripts\python.exe' -m wirecheck"
+    hooks.install_gemini(tmp_path, command=quoted)
+    data = json.loads((tmp_path / ".gemini" / "settings.json").read_text())
+    after_agent = data["hooks"]["AfterAgent"][0]["hooks"][0]["command"]
+    after_tool = data["hooks"]["AfterTool"][0]["hooks"][0]["command"]
+    assert after_agent == f"& {quoted} hook gemini-after-agent"
+    assert after_tool == f"& {quoted} hook gemini-after-tool"
+
+
+def test_install_gemini_windows_plain_command_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setattr(hooks.sys, "platform", "win32")
+    hooks.install_gemini(tmp_path, command="wirecheck")
+    data = json.loads((tmp_path / ".gemini" / "settings.json").read_text())
+    assert data["hooks"]["AfterAgent"][0]["hooks"][0]["command"] == "wirecheck hook gemini-after-agent"
+
+
 def test_install_gemini_rejects_invalid_json(tmp_path):
     settings = tmp_path / ".gemini" / "settings.json"
     settings.parent.mkdir()
