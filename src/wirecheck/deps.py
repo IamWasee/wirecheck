@@ -215,6 +215,13 @@ _MANIFEST_PATTERNS = (
 )
 
 
+def _read_manifest_text(path: Path) -> str:
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
 def _manifest_files(root: Path, boundary: Path | None = None) -> dict[str, str]:
     texts: dict[str, str] = {}
     root_resolved = (boundary if boundary is not None else root).resolve()
@@ -224,7 +231,7 @@ def _manifest_files(root: Path, boundary: Path | None = None) -> dict[str, str]:
         for path in root.glob(pattern):
             with contextlib.suppress(OSError):
                 rel = path.relative_to(root).as_posix()
-                text = path.read_text(encoding="utf-8-sig", errors="replace")
+                text = _read_manifest_text(path)
                 texts[rel] = text
                 if rel.endswith((".txt", ".in", ".lock")):
                     resolved = path.resolve()
@@ -243,7 +250,7 @@ def _manifest_files(root: Path, boundary: Path | None = None) -> dict[str, str]:
                 continue
             seen.add(candidate)
             with contextlib.suppress(OSError):
-                inc_text = candidate.read_text(encoding="utf-8-sig", errors="replace")
+                inc_text = _read_manifest_text(candidate)
                 texts.setdefault(inc_rel, inc_text)
                 pending.append((candidate, inc_text))
     return texts

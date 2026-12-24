@@ -130,6 +130,17 @@ def test_declared_dependencies_from_many_formats(tmp_path):
     assert {"requests", "pyyaml", "pytest", "httpx", "black", "mylib", "click"} <= names
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be"])
+def test_declared_dependencies_reads_utf16_requirements_and_includes(tmp_path, encoding):
+    bom = b"\xff\xfe" if encoding == "utf-16" else b"\xfe\xff"
+    main_bytes = "requests==2.32.0\n-r extra/dev.txt\n".encode("utf-16-le" if encoding == "utf-16" else "utf-16-be")
+    extra_bytes = "pyyaml>=6.0\n".encode("utf-16-le" if encoding == "utf-16" else "utf-16-be")
+    (tmp_path / "requirements.txt").write_bytes(bom + main_bytes)
+    (tmp_path / "extra").mkdir()
+    (tmp_path / "extra" / "dev.txt").write_bytes(bom + extra_bytes)
+    assert declared_distributions(tmp_path) == {"requests", "pyyaml"}
+
+
 @pytest.mark.parametrize(("manifest", "prefix"), [("pyproject.toml", "tool.hatch."), ("hatch.toml", "")])
 def test_hatch_dependencies_from_all_environments(tmp_path, manifest, prefix):
     write(
