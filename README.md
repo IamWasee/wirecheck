@@ -164,7 +164,7 @@ Add this to `.pre-commit-config.yaml` in your repository:
 ```yaml
 repos:
   - repo: https://github.com/NAMAN-VERMA-02/wirecheck
-    rev: main  # or a release tag / commit SHA
+    rev: v0.3.0
     hooks:
       - id: wirecheck
 ```
@@ -174,6 +174,9 @@ Then install the hook:
 ```bash
 pre-commit install
 ```
+
+- pre-commit runs wirecheck in its own environment. A package that your project does not declare is a WC102 error there: declare it, or add it to `known_packages`.
+- The hook checks staged changes only. `pre-commit run --all-files` in CI checks nothing, so use the GitHub Action (below) for pull requests.
 
 </details>
 
