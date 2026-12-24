@@ -6,8 +6,17 @@ from collections.abc import Iterator
 from pathlib import PurePosixPath
 
 from ..conventions import OTHER, naming_style
-from ..model import Finding, Severity
+from ..model import Finding, Module, Severity, Symbol
 from . import CheckContext, finding
+
+
+def _name_from_a_base(ctx: CheckContext, m: Module, sym: Symbol) -> bool:
+    """True when a base class gives the method its name, or may give it: renaming would break it."""
+    owner = sym.qualname.rpartition(".")[0]
+    return any(
+        base is None or (base.kind == "class" and ctx.index.class_has_member(base.fq, sym.name) is not False)
+        for base in ctx.index.class_bases(f"{m.name}.{owner}")
+    )
 
 
 def naming_drift(ctx: CheckContext) -> Iterator[Finding]:
@@ -22,7 +31,7 @@ def naming_drift(ctx: CheckContext) -> Iterator[Finding]:
             if not conv:
                 continue
             style = naming_style(sym.name)
-            if style not in (OTHER, conv.value):
+            if style not in (OTHER, conv.value) and not _name_from_a_base(ctx, m, sym):
                 yield finding(
                     "WC501",
                     Severity.WARNING,
