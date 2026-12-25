@@ -44,7 +44,7 @@
 - `check --format junit` writes a JUnit report (#158). It stays valid XML when a finding contains control characters.
 - Claims about files with non-English names in backticks are read as a whole (#151).
 - Error messages name the setting whose value makes no sense (#149), and WC100 names the running Python version (#161).
-- GitHub annotations no longer repeat the file in the message (#152).
+- GitHub annotations about the agent's message no longer name `<agent report>` as a file (#152).
 - Less memory when the cache is warm: 613 MB instead of 814 MB at the peak on a large project (#160).
 - A page for almost every rule under `docs/rules` (#154, #155, #156, #157).
 - `wirecheck install git` keeps an exact copy of a hook that it replaces (#189), also when you changed our own hook,
