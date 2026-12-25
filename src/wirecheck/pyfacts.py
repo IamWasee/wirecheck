@@ -49,6 +49,22 @@ HARMLESS_CLASS_DECORATORS = DATACLASS_DECORATORS | {
     "warnings.deprecated",
 }
 
+_LINE_END = r"[^\w\n]*(?:\n|\Z)"
+
+
+def _stand_in(kind: str, noun: str) -> str:
+    """Pattern for words such as "dummy values" where they say that the code fakes something.
+
+    The same words are normal in statistics, SQL and forms ("split the sample data"), so they only count when they
+    are the whole comment, when the code returns or uses them, or when they are there "for now" or "for testing".
+    """
+    return (
+        rf"(?:^\W*(?:just |some |for now,? )?{kind} {noun}(?={_LINE_END})"
+        rf"|\b(?:return(?:s|ing)?|us(?:e|es|ing)|hard-?coded) (?:a |some )?{kind} {noun}\b"
+        rf"|\b{kind} {noun} (?:for (?:now|testing|demo\w*)|until)\b)"
+    )
+
+
 _GIVE_UP_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("TODO", re.compile(r"(?<![A-Za-z])(?:TODO|FIXME)(?![A-Za-z])", re.IGNORECASE)),
     ("XXX/HACK", re.compile(r"(?<![A-Za-z])(?:XXX|HACK)(?![A-Za-z])")),
@@ -66,16 +82,32 @@ _GIVE_UP_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         "placeholder",
         re.compile(
             r"\b(?:this is (?:just |only )?a|as a|temporary|stub|dummy) place-?holder\b"
-            r"|\bplace-?holder (?:implementation|logic|code|function|method|values?|data|response|for now|until)\b"
-            r"|^\W*place-?holder\b(?! text| for the| for user)",
+            r"|\bplace-?holder (?:implementation|logic|code|function|method|data|response|for now|until)\b"
+            # "Placeholder shown in the search box" describes a feature, "Placeholder: ..." or "Placeholder for ..." a gap
+            rf"|^\W*place-?holder(?:{_LINE_END}|\s*[:;,.(\u2013\u2014-]|\s+for\b(?! the| user)|\s+to be\b"
+            r"|\s+(?:that|which) (?:always |just |only )?returns?\b)"
+            r"|" + _stand_in("place-?holder", "values?"),
             re.IGNORECASE,
         ),
     ),
     (
         "mock data",
-        re.compile(r"\b(?:mock|dummy|fake|sample) (?:data|implementation|response|values?|results?)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:mock|fake) (?:data|implementation|response|values?|results?)\b"
+            r"|\b(?:dummy|sample) (?:implementation|response)\b"
+            r"|" + _stand_in("(?:dummy|sample)", "(?:data|values?|results?)"),
+            re.IGNORECASE,
+        ),
     ),
-    ("not implemented", re.compile(r"\bnot (?:yet )?implemented\b", re.IGNORECASE)),
+    (
+        "not implemented",
+        # "501 Not Implemented" is the name of an HTTP status
+        re.compile(
+            r"\bnot yet implemented\b|\bnot implemented yet\b"
+            r"|(?<!501 )(?<!501: )(?<!501 \()\bnot implemented\b(?!\W{1,3}501\b)",
+            re.IGNORECASE,
+        ),
+    ),
     ("implement later", re.compile(r"\bimplement (?:this|me|later|here)\b", re.IGNORECASE)),
     (
         "you would implement",
