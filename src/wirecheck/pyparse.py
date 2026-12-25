@@ -743,7 +743,8 @@ def parse_module(source: str, path: str, name: str, is_test: bool = False) -> Mo
     collector._docstring_markers(tree)
     for stmt in tree.body:
         collector.visit(stmt)
-    mod.has_module_getattr = "__getattr__" in mod.symbols
+    # `__getattr__, __dir__, _ = lazy.attach(...)` binds it without a definition.
+    mod.has_module_getattr = "__getattr__" in mod.symbols or "__getattr__" in mod.top_bound
     if is_test:
         _apply_shared_skips(mod, tree)
     first_line = None

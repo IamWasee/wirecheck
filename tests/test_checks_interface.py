@@ -479,6 +479,7 @@ def test_wc203_removed_name_still_in_dunder_all(tmp_path, changed, line, message
     [
         WITHOUT_SAVE.replace('    "save",\n', ""),
         WITHOUT_SAVE + "\ndef __getattr__(name):\n    return name\n",
+        WITHOUT_SAVE + "\nimport lazy\n__getattr__, __dir__, _ = lazy.attach(__name__)\n",
         WITHOUT_SAVE + "\nfrom app.disk import *\n",
         WITHOUT_SAVE + "\nfrom app.disk import sync as save\n",
         WITHOUT_SAVE + "\nfrom app import disk\n__all__ += disk.__all__\n",
@@ -486,7 +487,17 @@ def test_wc203_removed_name_still_in_dunder_all(tmp_path, changed, line, message
         WITHOUT_SAVE + '\n__all__.remove("save")\n',
         WITHOUT_SAVE + '\nglobals()["save"] = load\n',
     ],
-    ids=["updated", "getattr", "star-import", "imported", "built-from-another-module", "try", "remove", "globals"],
+    ids=[
+        "updated",
+        "getattr",
+        "lazy-getattr",
+        "star-import",
+        "imported",
+        "built-from-another-module",
+        "try",
+        "remove",
+        "globals",
+    ],
 )
 def test_wc203_dunder_all_that_still_holds_or_cannot_be_known(tmp_path, changed):
     disk = "__all__ = ['sync']\ndef sync():\n    return 0\n"
