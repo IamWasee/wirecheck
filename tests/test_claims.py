@@ -178,6 +178,63 @@ def test_removed_symbol_must_be_in_removed_lines():
     assert bad("Removed `other_thing`", ev(removed)) == ["WC601"]
 
 
+def test_deleted_file_must_be_removed_not_just_edited():
+    edited = C.FileDiff("app/old.py", removed=["one line"])
+    deleted = C.FileDiff("app/old.py", status="removed", removed=["one line"])
+    assert bad("Deleted `app/old.py`", ev(edited)) == ["WC601"]
+    assert bad("Deleted `app/old.py`", ev(deleted)) == []
+    assert bad("Updated `app/old.py`", ev(edited)) == []
+
+
+def test_removing_a_symbol_from_a_changed_file_stays_backed():
+    edited = C.FileDiff("app/old.py", removed=["def legacy_lookup(x):"])
+    assert bad("Removed `legacy_lookup` from `app/old.py`", ev(edited)) == []
+    assert bad("Removed `other_thing` from `app/old.py`", ev(edited)) == ["WC601"]
+
+
+def test_removing_something_inside_a_file_is_not_a_file_claim():
+    edited = C.FileDiff("app/old.py", removed=["import os", "    print('x')"])
+    config = C.FileDiff("config.yaml", removed=["duplicate: 1"])
+    pkg = C.FileDiff("package.json", removed=['    "stale": "1.0"'])
+    assert bad("Removed `app/old.py`'s unused import", ev(edited)) == []
+    assert bad("Removed `app/old.py` debug print", ev(edited)) == []
+    assert bad("Removed duplicate `config.yaml` entries", ev(config)) == []
+    assert bad("Removed stale package.json dependency", ev(pkg)) == []
+    got = kinds("Deleted `a.py` and `b.py`")
+    assert ("file", "remove", "a.py") in got
+    assert ("file", "remove", "b.py") in got
+
+
+def test_removal_reasons_still_claim_the_file():
+    edited = C.FileDiff("app/old.py", removed=["import os"])
+    deleted = C.FileDiff("app/old.py", status="removed", removed=["import os"])
+    for msg in (
+        "Deleted `app/old.py` since it is unused.",
+        "Removed `app/old.py` as requested.",
+        "Removed `app/old.py` entirely.",
+        "Deleted the unused `app/old.py` script.",
+    ):
+        assert bad(msg, ev(edited)) == ["WC601"]
+        assert bad(msg, ev(deleted)) == []
+
+
+def test_old_side_of_a_rename_backs_a_deletion_not_the_new_path():
+    diff = """diff --git a/app/old.py b/app/new.py
+similarity index 95%
+rename from app/old.py
+rename to app/new.py
+--- a/app/old.py
++++ b/app/new.py
+@@ -1 +1 @@
+-x = 1
++x = 2
+"""
+    (renamed,) = C.parse_unified_diff(diff)
+    assert renamed.status == "renamed" and renamed.old_path == "app/old.py"
+    assert bad("Deleted `app/old.py`", ev(renamed)) == []
+    assert bad("Deleted `app/new.py`", ev(renamed)) == ["WC601"]
+
+
 def test_docstring_edits_back_a_docstring_claim():
     src = C.FileDiff("a.py", added=["        Search with the 'auto' type by default."])
     assert bad("Update `Exa.search` docstrings to reflect the new default.", ev(src)) == []
