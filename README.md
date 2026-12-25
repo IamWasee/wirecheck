@@ -168,7 +168,7 @@ Other claims ("added tests", "created `retry.py`", "no breaking changes") are ch
 | **Codex and other MCP clients** | `wirecheck mcp`: four tools (check, context, contracts, lookup) |
 | **Git** | `wirecheck install git`, or the pre-commit framework (below): checks what you commit |
 | **Pull requests** | the GitHub Action (below): marks the lines and uploads SARIF |
-| **By hand** | `wirecheck check` with common selection and output options such as `--staged`, `--base origin/main`, `--select WC101,WC102`, `--ignore WC304`, or `--format json\|sarif\|github\|gitlab\|markdown`. JUnit output is planned for the next release. |
+| **By hand** | `wirecheck check` with common selection and output options such as `--staged`, `--base origin/main`, `--select WC101,WC102`, `--ignore WC304`, or `--format json\|sarif\|github\|gitlab\|junit\|markdown` |
 
 A loop guard lets the agent stop when it truly cannot fix an error.
 
@@ -180,7 +180,7 @@ Add this to `.pre-commit-config.yaml` in your repository:
 ```yaml
 repos:
   - repo: https://github.com/NAMAN-VERMA-02/wirecheck
-    rev: v0.4.0
+    rev: v0.5.0
     hooks:
       - id: wirecheck
 ```
@@ -393,6 +393,9 @@ These people have code in wirecheck. Thank you.
 <a href="https://github.com/KaranDev316"><img src="https://github.com/KaranDev316.png?size=96" width="44" height="44" alt="KaranDev316" title="KaranDev316"></a>
 <a href="https://github.com/IamWasee"><img src="https://github.com/IamWasee.png?size=96" width="44" height="44" alt="IamWasee" title="IamWasee"></a>
 <a href="https://github.com/Ashwani219"><img src="https://github.com/Ashwani219.png?size=96" width="44" height="44" alt="Ashwani219" title="Ashwani219"></a>
+<a href="https://github.com/Anshieee"><img src="https://github.com/Anshieee.png?size=96" width="44" height="44" alt="Anshieee" title="Anshieee"></a>
+<a href="https://github.com/moaedsamer"><img src="https://github.com/moaedsamer.png?size=96" width="44" height="44" alt="moaedsamer" title="moaedsamer"></a>
+<a href="https://github.com/lw-liuwang"><img src="https://github.com/lw-liuwang.png?size=96" width="44" height="44" alt="lw-liuwang" title="lw-liuwang"></a>
 
 ## License
 
