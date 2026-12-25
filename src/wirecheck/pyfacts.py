@@ -259,6 +259,25 @@ def _walk_own(nodes: list[ast.stmt]):
             stack.append(child)
 
 
+def _unreachable_assertions(body: list[ast.stmt]) -> set[int]:
+    """Nodes whose assertions never count: after a top-level return or inside a swallowed try/with."""
+    ignored: set[int] = set()
+    for i, stmt in enumerate(body):
+        if isinstance(stmt, ast.Return):
+            for later in body[i + 1 :]:
+                ignored.update(id(n) for n in ast.walk(later))
+            break
+    for sub in _walk_own(body):
+        swallowed = (isinstance(sub, ast.Try) and _catches_assertion_error(sub)) or (
+            isinstance(sub, (ast.With, ast.AsyncWith)) and _suppresses_assertion_error(sub)
+        )
+        if not swallowed:
+            continue
+        for stmt in sub.body:
+            ignored.update(id(n) for n in ast.walk(stmt))
+    return ignored
+
+
 def test_facts(node: FunctionNode) -> tuple[int, list[str]]:
     """(number of meaningful assertions, skip / xfail markers) for a test function.
 
@@ -275,8 +294,11 @@ def test_facts(node: FunctionNode) -> tuple[int, list[str]]:
         if isinstance(branch, ast.If) and not isinstance(branch.test, ast.Constant)  # `if True:` is no condition
         for sub in _walk_own(branch.body + branch.orelse)
     }
+    ignored = _unreachable_assertions(node.body)
     asserts = 0
     for sub in _walk_own(node.body):
+        if id(sub) in ignored:
+            continue
         prefix = SKIP_IN_IF if id(sub) in in_if else ""
         if isinstance(sub, ast.Assert):
             test = sub.test
@@ -611,9 +633,40 @@ def guarded_members(nodes: list[ast.stmt]) -> set[tuple[str, str]]:
     return out
 
 
-def _names_attribute_error(node: ast.expr | None) -> bool:
+def _names_exception(node: ast.expr | None, names: set[str]) -> bool:
     elts = node.elts if isinstance(node, ast.Tuple) else [node]
-    return any(dotted(e).rsplit(".", 1)[-1] == "AttributeError" for e in elts if e is not None)
+    return any(dotted(e).rsplit(".", 1)[-1] in names for e in elts if e is not None)
+
+
+def _names_attribute_error(node: ast.expr | None) -> bool:
+    return _names_exception(node, {"AttributeError"})
+
+
+_ASSERTION_ERRORS = {"AssertionError", "Exception", "BaseException"}
+
+
+def _catches_assertion_error(node: ast.Try) -> bool:
+    """A `try` whose handlers swallow a failed assertion (bare `except`, AssertionError, Exception...)."""
+    for h in node.handlers:
+        if h.type is None or _names_exception(h.type, _ASSERTION_ERRORS):
+            return not any(
+                isinstance(n, ast.Raise) or (isinstance(n, ast.Call) and dotted(n.func).rsplit(".", 1)[-1] == "fail")
+                for n in _walk_own(h.body)
+            )
+    return False
+
+
+def _suppresses_assertion_error(node: ast.With | ast.AsyncWith) -> bool:
+    """`with contextlib.suppress(AssertionError):` hides a failed assertion."""
+    for item in node.items:
+        call = item.context_expr
+        if (
+            isinstance(call, ast.Call)
+            and dotted(call.func).rsplit(".", 1)[-1] == "suppress"
+            and any(_names_exception(arg, _ASSERTION_ERRORS) for arg in call.args)
+        ):
+            return True
+    return False
 
 
 def catches_attribute_error(node: ast.Try) -> bool:
