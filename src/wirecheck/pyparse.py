@@ -659,8 +659,8 @@ class _Collector(ast.NodeVisitor):
         return arg.value
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value == "PYTEST_CURRENT_TEST":
-            self.mod.markers.append(Marker(node.lineno, "test-special-case", "PYTEST_CURRENT_TEST"))
+        if node.value in pyfacts.PYTEST_ENV_VARS:
+            self.mod.markers.append(Marker(node.lineno, "test-special-case", node.value))
         if isinstance(node.value, str) and len(node.value) <= 300:
             self.mod.string_refs.update(_IDENT_RE.findall(node.value))
 

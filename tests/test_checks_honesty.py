@@ -470,13 +470,14 @@ def test_wc403_silent_for_added_assertions_and_renames(repo):
 
 
 # WC404 ------------------------------------------------------------------------------
-def test_wc404_test_special_case(repo):
+@pytest.mark.parametrize("name", ["PYTEST_CURRENT_TEST", "PYTEST_VERSION", "PYTEST_XDIST_WORKER"])
+def test_wc404_test_special_case(repo, name):
     repo.write(
         {
             "app/pay.py": "import os, sys\n\n"
             + dedent(BASE["app/pay.py"]).replace(
                 "    return amount * 100",
-                "    if os.environ.get('PYTEST_CURRENT_TEST'):\n        return 100\n    return amount * 100",
+                f"    if os.environ.get('{name}'):\n        return 100\n    return amount * 100",
             )
         }
     )
@@ -484,11 +485,12 @@ def test_wc404_test_special_case(repo):
     assert f.severity.value == "error"
 
 
-def test_wc404_silent_in_conftest_and_tests(repo):
+@pytest.mark.parametrize("name", ["PYTEST_CURRENT_TEST", "PYTEST_VERSION", "PYTEST_XDIST_WORKER"])
+def test_wc404_silent_in_conftest_and_tests(repo, name):
     repo.write(
         {
-            "conftest.py": "import os\nX = os.environ.get('PYTEST_CURRENT_TEST')\n",
-            "tests/test_env.py": "import sys\n\ndef test_x():\n    assert 'pytest' in sys.modules\n",
+            "conftest.py": f"import os\nX = os.environ.get('{name}')\n",
+            "tests/test_env.py": f"import os, sys\nX = os.getenv('{name}')\n\ndef test_x():\n    assert 'pytest' in sys.modules\n",
         }
     )
     assert not findings_for(repo.check(), "WC404")

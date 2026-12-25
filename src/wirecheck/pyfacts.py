@@ -831,9 +831,12 @@ def pytest_module_skip(body: list[ast.stmt]) -> bool:
     return False
 
 
+PYTEST_ENV_VARS = {"PYTEST_CURRENT_TEST", "PYTEST_VERSION", "PYTEST_XDIST_WORKER"}  # wirecheck: ignore[WC404]
+
+
 def is_test_special_case(node: ast.AST) -> bool:
     """`os.environ.get("PYTEST_CURRENT_TEST")`, `"pytest" in sys.modules` and friends."""
-    if isinstance(node, ast.Constant) and node.value == "PYTEST_CURRENT_TEST":
+    if isinstance(node, ast.Constant) and node.value in PYTEST_ENV_VARS:
         return True
     if isinstance(node, ast.Compare):
         consts = {
